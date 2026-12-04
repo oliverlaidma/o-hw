@@ -2,6 +2,33 @@
 
 Click **Use this template → Create a new repository**. Create a **private** repository under your own account and invite orion-homework-dev as a collaborator. Complete the assignment and send us your repository link. Please do not publish your solution or open a pull request against this template.
 
+## Development
+
+### Run locally
+
+Install JDK 27. For terminal commands, set `JAVA_HOME` to the JDK installation directory. In IntelliJ IDEA, open the repository as a Gradle project, choose JDK 27 as the **Gradle JVM**, and reload the project.
+
+- **IntelliJ IDEA** — In the Gradle tool window, run **Tasks → application → bootRun**. To add a green-arrow shortcut, create a **Gradle** run configuration for this project with `bootRun` in **Tasks and arguments**.
+- **Windows** — Run `.\gradlew.bat bootRun` from the repository root.
+- **macOS or Linux** — Run `sh ./gradlew bootRun` from the repository root.
+
+Open [notification history](http://localhost:8080/api/legacy/notifications/history) to verify startup. A fresh instance returns `[]`. H2 starts automatically in memory, and notification history resets when the process restarts.
+
+### Test and package
+
+- Run `.\gradlew.bat test` on Windows or `sh ./gradlew test` on macOS or Linux.
+- Run `bootJar` with the same wrapper to create `build/libs/homework-0.0.1-SNAPSHOT.jar`. Start that JAR with `java -jar build/libs/homework-0.0.1-SNAPSHOT.jar` using JDK 27.
+
+### Decision log
+
+This list records the project decisions and their rationale. Commit messages describe the changes made to implement them.
+
+- **Upgrade the toolchain to Java 27 and Gradle 9.9.3.** This gives the refactor a current Java baseline and lets everyone build with the same Gradle version through the wrapper.
+- **Run the service as a Spring Boot 4.2 application.** Embedded Tomcat lets developers start the service with a single Gradle task. Spring Boot takes over the setup previously defined in the WAR's XML files and manages compatible versions of Spring MVC, JDBC, Jackson, H2, and the test libraries.
+- **Replace `jdbc.properties` with `application.properties`.** The old Spring XML loaded `jdbc.properties` explicitly. Spring Boot reads `application.properties` automatically and uses the standard `spring.datasource.*` settings to configure the database connection and `JdbcTemplate`. The same file configures Jackson to preserve the API's millisecond timestamps.
+- **Use in-memory H2 for local development.** It starts with the app and runs the existing schema, so developers can exercise the service without setting up a separate database.
+- **Use the existing integration tests as the refactoring baseline.** The tests now run with JUnit Jupiter and load the application's Spring Boot configuration. They cover successful dispatch, blocked recipients, unsupported types, and rejection after repeated failures.
+
 ## Objective
 
 Refactor the legacy code to a production ready solution for the notification dispatch service that is maintainable, readable, and scalable using modern practices.
