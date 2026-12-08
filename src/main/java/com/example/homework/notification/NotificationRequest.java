@@ -7,7 +7,7 @@ import lombok.Setter;
 @Setter
 public class NotificationRequest {
 
-  private String type;
-  private String recipient;
-  private String payload;
+    private String type;
+    private String recipient;
+    private String payload;
 }

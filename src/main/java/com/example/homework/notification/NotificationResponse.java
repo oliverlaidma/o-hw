@@ -9,14 +9,13 @@ import lombok.Setter;
 @Setter
 public class NotificationResponse {
 
-  private long id;
-  private String type;
-  private String recipient;
-  private String payload;
-  private NotificationStatus status;
-  private int failureCount;
-  private int dispatchCount;
-  private String message;
-  private Timestamp createdAt;
-  private Timestamp updatedAt;
+    private long id;
+    private String type;
+    private String recipient;
+    private String payload;
+    private NotificationStatus status;
+    private int failureCount;
+    private String message;
+    private Timestamp createdAt;
+    private Timestamp updatedAt;
 }
