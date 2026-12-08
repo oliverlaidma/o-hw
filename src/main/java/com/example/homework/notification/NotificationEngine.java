@@ -1,37 +1,35 @@
 package com.example.homework.notification;
 
-import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
 import com.example.homework.failure.FailureCounterRepository;
+import com.example.homework.notification.exception.CircuitBreakerOpenException;
+import com.example.homework.notification.exception.MissingNotificationTypeException;
+import com.example.homework.notification.exception.MissingRecipientException;
+import com.example.homework.notification.exception.NotificationDeliveryTimeoutException;
 import com.example.homework.notification.exception.RecipientBlockedException;
 import com.example.homework.notification.exception.RecipientRateLimitedException;
+import com.example.homework.notification.exception.UnsupportedNotificationTypeException;
 import lombok.RequiredArgsConstructor;
-import org.springframework.beans.factory.InitializingBean;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionTemplate;
 
 @Service
 @RequiredArgsConstructor
-public class NotificationEngine implements InitializingBean {
+public class NotificationEngine {
 
     private static final int RECENT_ATTEMPT_LIMIT = 3;
     private static final int CIRCUIT_BREAKER_FAILURE_LIMIT = 3;
     private static final String NOTIFICATION_COUNTER_NAME = "NOTIFICATION";
-    private static final Map<String, INotificationHandler> REGISTRY = new HashMap<>();
+    private static final Map<String, INotificationHandler> REGISTRY = Map.of(
+            "EMAIL", new EmailHandler(),
+            "SMS", new SmsHandler(),
+            "PUSH", new PushHandler());
 
     private final NotificationRepository repository;
     private final FailureCounterRepository failureCounterRepository;
     private final TransactionTemplate transactionTemplate;
-
-    @Override
-    public void afterPropertiesSet() {
-        REGISTRY.clear();
-        REGISTRY.put("EMAIL", new EmailHandler());
-        REGISTRY.put("SMS", new SmsHandler());
-        REGISTRY.put("PUSH", new PushHandler());
-    }
 
     public synchronized NotificationResponse processNotification(String type, String recipient, String payload)
             throws Exception {
@@ -41,7 +39,7 @@ public class NotificationEngine implements InitializingBean {
         String safePayload = payload != null ? payload : "";
 
         if (safeRecipient == null || safeRecipient.isEmpty()) {
-            throw new IllegalArgumentException("Recipient is mandatory.");
+            throw new MissingRecipientException();
         }
 
         if (safeRecipient.toLowerCase().contains("blocked")) {
@@ -56,24 +54,23 @@ public class NotificationEngine implements InitializingBean {
         long id = repository.createNotificationAttempt(safeType, safeRecipient, safePayload, consecutiveFailureCount);
 
         if (consecutiveFailureCount >= CIRCUIT_BREAKER_FAILURE_LIMIT) {
-            repository.markAsSkipped(id, "Circuit breaker OPEN via database state.");
-            throw new RuntimeException("Circuit breaker OPEN via database state.");
+            CircuitBreakerOpenException exception = new CircuitBreakerOpenException();
+            repository.markAsSkipped(id, exception.getMessage());
+            throw exception;
         }
 
         INotificationHandler handler = REGISTRY.get(safeType);
         if (handler == null) {
             System.out.println("LOGGING TO DB: Unknown type attempted -> " + type);
             repository.recordUnsupportedType(id, safeType);
-            throw new Exception("Unsupported type: " + type);
+            if (safeType.isEmpty()) {
+                throw new MissingNotificationTypeException();
+            }
+            throw new UnsupportedNotificationTypeException(safeType);
         }
 
         try {
             handler.execute(safeRecipient, safePayload);
-            transactionTemplate.executeWithoutResult(_ -> {
-                failureCounterRepository.resetConsecutiveFailureCount(NOTIFICATION_COUNTER_NAME);
-                repository.markAsSent(id);
-            });
-            return repository.getDispatchById(id);
         } catch (Exception e) {
             transactionTemplate.executeWithoutResult(_ -> {
                 int failureCountSnapshot = failureCounterRepository.incrementConsecutiveFailureCount(NOTIFICATION_COUNTER_NAME);
@@ -81,6 +78,12 @@ public class NotificationEngine implements InitializingBean {
             });
             throw e;
         }
+
+        transactionTemplate.executeWithoutResult(_ -> {
+            failureCounterRepository.resetConsecutiveFailureCount(NOTIFICATION_COUNTER_NAME);
+            repository.markAsSent(id);
+        });
+        return repository.getDispatchById(id);
     }
 
     public List<NotificationResponse> getHistory() {
@@ -99,7 +102,7 @@ public class NotificationEngine implements InitializingBean {
         @Override
         public void execute(String recipient, String payload) throws Exception {
             if (recipient != null && recipient.contains("error")) {
-                throw new RuntimeException("SMTP Timeout");
+                throw new NotificationDeliveryTimeoutException();
             }
             System.out.println("[EMAIL] " + recipient + " -> " + payload);
         }

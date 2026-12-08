@@ -48,10 +48,13 @@ class NotificationHttpIntegrationTest {
 
     @ParameterizedTest
     @NullAndEmptySource
+    @ValueSource(strings = {"   "})
     void missingTypeIsRecordedAsUnsupported(String type) throws Exception {
         HttpResponse<String> response = send(type, RECIPIENT, PAYLOAD);
 
-        assertThat(response.statusCode()).isEqualTo(HttpStatus.INTERNAL_SERVER_ERROR.value());
+        assertThat(response.statusCode()).isEqualTo(HttpStatus.BAD_REQUEST.value());
+        JsonNode problem = jsonMapper.readTree(response.body());
+        assertThat(problem.path("detail").asString()).isEqualTo("Notification type is required.");
 
         List<NotificationResponse> records = history();
 
@@ -67,7 +70,9 @@ class NotificationHttpIntegrationTest {
     void missingRecipientIsRejectedBeforeOpeningDispatch(String recipient) throws Exception {
         HttpResponse<String> response = send("EMAIL", recipient, PAYLOAD);
 
-        assertThat(response.statusCode()).isEqualTo(HttpStatus.INTERNAL_SERVER_ERROR.value());
+        assertThat(response.statusCode()).isEqualTo(HttpStatus.BAD_REQUEST.value());
+        JsonNode problem = jsonMapper.readTree(response.body());
+        assertThat(problem.path("detail").asString()).isEqualTo("Recipient is mandatory.");
 
         List<NotificationResponse> records = history();
         assertThat(records).isEmpty();
@@ -161,7 +166,7 @@ class NotificationHttpIntegrationTest {
     void successfulDispatchResetsTheFailureCountBeforeTheCircuitOpens() throws Exception {
         for (int failure = 0; failure < 2; failure++) {
             HttpResponse<String> failedResponse = send("EMAIL", "error-user@example.com", "boom");
-            assertThat(failedResponse.statusCode()).isEqualTo(HttpStatus.INTERNAL_SERVER_ERROR.value());
+            assertThat(failedResponse.statusCode()).isEqualTo(HttpStatus.GATEWAY_TIMEOUT.value());
         }
 
         List<NotificationResponse> recordsBeforeSuccess = history();
@@ -179,7 +184,7 @@ class NotificationHttpIntegrationTest {
         assertThat(liveCountAfterSuccess).isZero();
 
         HttpResponse<String> failedResponse = send("EMAIL", "error-user@example.com", "boom");
-        assertThat(failedResponse.statusCode()).isEqualTo(HttpStatus.INTERNAL_SERVER_ERROR.value());
+        assertThat(failedResponse.statusCode()).isEqualTo(HttpStatus.GATEWAY_TIMEOUT.value());
 
         List<NotificationResponse> recordsAfterFailure = history();
         NotificationResponse latest = recordsAfterFailure.getFirst();
@@ -193,7 +198,9 @@ class NotificationHttpIntegrationTest {
     @Test
     void attemptHistoryDoesNotControlWhetherTheCircuitBreakerOpens() throws Exception {
         HttpResponse<String> failure = send("EMAIL", "error-user@example.com", PAYLOAD);
-        assertThat(failure.statusCode()).isEqualTo(HttpStatus.INTERNAL_SERVER_ERROR.value());
+        assertThat(failure.statusCode()).isEqualTo(HttpStatus.GATEWAY_TIMEOUT.value());
+        JsonNode problem = jsonMapper.readTree(failure.body());
+        assertThat(problem.path("detail").asString()).isEqualTo("SMTP Timeout");
 
         List<NotificationResponse> previousAttempts = history();
         NotificationResponse previousFailure = previousAttempts.getFirst();
@@ -221,7 +228,7 @@ class NotificationHttpIntegrationTest {
                 otherFailureCount);
 
         HttpResponse<String> failure = send("EMAIL", "error-user@example.com", PAYLOAD);
-        assertThat(failure.statusCode()).isEqualTo(HttpStatus.INTERNAL_SERVER_ERROR.value());
+        assertThat(failure.statusCode()).isEqualTo(HttpStatus.GATEWAY_TIMEOUT.value());
 
         HttpResponse<String> success = send("SMS", RECIPIENT, PAYLOAD);
         assertThat(success.statusCode()).isEqualTo(HttpStatus.OK.value());
@@ -249,14 +256,39 @@ class NotificationHttpIntegrationTest {
     }
 
     @Test
+    void databaseFailureAfterSuccessfulDispatchDoesNotIncrementTheCircuitBreakerCount() throws Exception {
+        int existingFailureCount = 1;
+        jdbcTemplate.update(
+                "update failure_counter set consecutive_failure_count = ? where counter_name = ?",
+                existingFailureCount,
+                NOTIFICATION_COUNTER_NAME);
+        jdbcTemplate.execute(
+                "alter table notification_attempts add constraint reject_sent_attempt check (status <> 'SENT')");
+
+        HttpResponse<String> response = send("SMS", RECIPIENT, PAYLOAD);
+
+        assertThat(response.statusCode()).isEqualTo(HttpStatus.INTERNAL_SERVER_ERROR.value());
+        Integer failureCount = readFailureCount(NOTIFICATION_COUNTER_NAME);
+        assertThat(failureCount).isEqualTo(existingFailureCount);
+
+        List<NotificationResponse> records = history();
+        assertThat(records).singleElement().satisfies(saved -> {
+            assertThat(saved.getStatus()).isEqualTo(NotificationStatus.PENDING);
+            assertThat(saved.getFailureCount()).isEqualTo(existingFailureCount);
+        });
+    }
+
+    @Test
     void openCircuitRecordsTheNextAttemptAsRejected() throws Exception {
         for (int failure = 0; failure < 3; failure++) {
             HttpResponse<String> failedResponse = send("EMAIL", "error-user@example.com", PAYLOAD);
-            assertThat(failedResponse.statusCode()).isEqualTo(HttpStatus.INTERNAL_SERVER_ERROR.value());
+            assertThat(failedResponse.statusCode()).isEqualTo(HttpStatus.GATEWAY_TIMEOUT.value());
         }
 
         HttpResponse<String> rejectedResponse = send("SMS", RECIPIENT, PAYLOAD);
-        assertThat(rejectedResponse.statusCode()).isEqualTo(HttpStatus.INTERNAL_SERVER_ERROR.value());
+        assertThat(rejectedResponse.statusCode()).isEqualTo(HttpStatus.SERVICE_UNAVAILABLE.value());
+        JsonNode problem = jsonMapper.readTree(rejectedResponse.body());
+        assertThat(problem.path("detail").asString()).isEqualTo("Circuit breaker is open.");
 
         List<NotificationResponse> records = history();
         assertThat(records).extracting(NotificationResponse::getStatus)
@@ -336,7 +368,9 @@ class NotificationHttpIntegrationTest {
         assertThat(sentResponse.statusCode()).isEqualTo(HttpStatus.OK.value());
 
         HttpResponse<String> unsupportedResponse = send("FAX", RECIPIENT, PAYLOAD);
-        assertThat(unsupportedResponse.statusCode()).isEqualTo(HttpStatus.INTERNAL_SERVER_ERROR.value());
+        assertThat(unsupportedResponse.statusCode()).isEqualTo(HttpStatus.UNPROCESSABLE_CONTENT.value());
+        JsonNode problem = jsonMapper.readTree(unsupportedResponse.body());
+        assertThat(problem.path("detail").asString()).isEqualTo("Unsupported type: FAX");
 
         HttpResponse<String> response = get("/latest");
 
