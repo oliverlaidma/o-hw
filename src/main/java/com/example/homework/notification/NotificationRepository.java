@@ -20,10 +20,9 @@ public class NotificationRepository {
     response.setType(rs.getString("notification_type"));
     response.setRecipient(rs.getString("recipient"));
     response.setPayload(rs.getString("payload"));
-    response.setStatus(rs.getString("status"));
+    response.setStatus(NotificationStatus.valueOf(rs.getString("status")));
     response.setFailureCount(rs.getInt("failure_count_snapshot"));
     response.setDispatchCount(rs.getInt("dispatch_count"));
-    response.setBlocked("Y".equals(rs.getString("blocked")) ? "Y" : "N");
     response.setMessage(rs.getString("status_message"));
 
     response.setCreatedAt(rs.getTimestamp("created_at"));
@@ -47,21 +46,19 @@ public class NotificationRepository {
       String type, String recipient, String payload, int failureCountSnapshot) {
     final long id = getNextId();
     final int nextDispatchCount = getTotalDispatches() + 1;
-    final String blocked = (recipient != null && recipient.toLowerCase().contains("blocked")) ? "Y" : "N";
     final Timestamp now = new Timestamp(System.currentTimeMillis());
 
     jdbcTemplate.update(
         "insert into notification_attempts(id, notification_type, recipient, payload, status, failure_count_snapshot, "
-            + "dispatch_count, blocked, status_message, created_at, updated_at) "
-            + "values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            + "dispatch_count, status_message, created_at, updated_at) "
+            + "values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             id,
         type,
         recipient,
         payload,
-        "N",
+        NotificationStatus.PENDING.name(),
         failureCountSnapshot,
             nextDispatchCount,
-        blocked,
         "START",
         now,
         now);
@@ -77,19 +74,19 @@ public class NotificationRepository {
   }
 
   public void markAsFailed(long id, String recipient, String error, int failureCountSnapshot) {
-    updateAttemptOutcome(id, "E", failureCountSnapshot, shorten(error));
+    updateAttemptOutcome(id, NotificationStatus.FAILED, failureCountSnapshot, shorten(error));
     System.out.println("[DB AUDIT] Inserted failure record for " + recipient + ": " + error);
   }
 
   public void markAsSent(long id) {
-    updateAttemptOutcome(id, "S", 0, "SENT");
+    updateAttemptOutcome(id, NotificationStatus.SENT, 0, "SENT");
   }
 
-  private void updateAttemptOutcome(long id, String status, int failureCountSnapshot, String message) {
+  private void updateAttemptOutcome(long id, NotificationStatus status, int failureCountSnapshot, String message) {
     int updatedRows = jdbcTemplate.update(
         "update notification_attempts set status = ?, failure_count_snapshot = ?, status_message = ?, "
             + "updated_at = ? where id = ?",
-        status,
+        status.name(),
         failureCountSnapshot,
         message,
         new Timestamp(System.currentTimeMillis()),
@@ -100,17 +97,17 @@ public class NotificationRepository {
   }
 
   public void recordUnsupportedType(long id, String type) {
-    updateAttemptStatus(id, "U", "Unsupported type: " + type);
+    updateAttemptStatus(id, NotificationStatus.UNSUPPORTED_TYPE, "Unsupported type: " + type);
   }
 
   public void markAsSkipped(long id, String message) {
-    updateAttemptStatus(id, "R", message);
+    updateAttemptStatus(id, NotificationStatus.SKIPPED, message);
   }
 
-  private void updateAttemptStatus(long id, String status, String message) {
+  private void updateAttemptStatus(long id, NotificationStatus status, String message) {
     jdbcTemplate.update(
         "update notification_attempts set status = ?, status_message = ?, updated_at = ? where id = ?",
-        status,
+        status.name(),
         shorten(message),
         new Timestamp(System.currentTimeMillis()),
         id);

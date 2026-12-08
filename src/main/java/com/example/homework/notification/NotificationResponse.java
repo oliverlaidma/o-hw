@@ -13,10 +13,9 @@ public class NotificationResponse {
   private String type;
   private String recipient;
   private String payload;
-  private String status;
+  private NotificationStatus status;
   private int failureCount;
   private int dispatchCount;
-  private String blocked;
   private String message;
   private Timestamp createdAt;
   private Timestamp updatedAt;

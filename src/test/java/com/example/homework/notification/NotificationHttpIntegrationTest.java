@@ -34,11 +34,6 @@ class NotificationHttpIntegrationTest {
   private static final String RECIPIENT = "buyer@example.com";
   private static final String PAYLOAD = "hello";
   private static final String NOTIFICATION_COUNTER_NAME = "NOTIFICATION";
-  private static final String STATUS_NEW = "N";
-  private static final String STATUS_SENT = "S";
-  private static final String STATUS_FAILED = "E";
-  private static final String STATUS_UNSUPPORTED = "U";
-  private static final String STATUS_REJECTED = "R";
   private static final Duration REQUEST_TIMEOUT = Duration.ofSeconds(10);
   private static final HttpClient CLIENT = HttpClient.newHttpClient();
 
@@ -62,7 +57,7 @@ class NotificationHttpIntegrationTest {
 
     assertThat(records).singleElement().satisfies(saved -> {
       assertThat(saved.getType()).isEmpty();
-      assertThat(saved.getStatus()).isEqualTo(STATUS_UNSUPPORTED);
+      assertThat(saved.getStatus()).isEqualTo(NotificationStatus.UNSUPPORTED_TYPE);
     });
   }
 
@@ -93,7 +88,7 @@ class NotificationHttpIntegrationTest {
     assertThat(records).singleElement().satisfies(saved -> {
       assertThat(saved.getId()).isEqualTo(sent.getId());
       assertThat(saved.getPayload()).isEmpty();
-      assertThat(saved.getStatus()).isEqualTo(STATUS_SENT);
+      assertThat(saved.getStatus()).isEqualTo(NotificationStatus.SENT);
     });
   }
 
@@ -124,14 +119,14 @@ class NotificationHttpIntegrationTest {
     List<NotificationResponse> records = history();
     assertThat(records).hasSize(3).allSatisfy(saved -> {
       assertThat(saved.getRecipient()).isEqualTo(RECIPIENT);
-      assertThat(saved.getStatus()).isEqualTo(STATUS_SENT);
+      assertThat(saved.getStatus()).isEqualTo(NotificationStatus.SENT);
     });
 
     HttpResponse<String> allowed = send("PUSH", "another@example.com", PAYLOAD);
     assertThat(allowed.statusCode()).isEqualTo(HttpStatus.OK.value());
 
     NotificationResponse sent = jsonMapper.readValue(allowed.body(), NotificationResponse.class);
-    assertThat(sent.getStatus()).isEqualTo(STATUS_SENT);
+    assertThat(sent.getStatus()).isEqualTo(NotificationStatus.SENT);
     assertThat(sent.getDispatchCount()).isEqualTo(4);
   }
 
@@ -156,7 +151,7 @@ class NotificationHttpIntegrationTest {
 
     assertThat(retry.statusCode()).isEqualTo(HttpStatus.OK.value());
     NotificationResponse sent = jsonMapper.readValue(retry.body(), NotificationResponse.class);
-    assertThat(sent.getStatus()).isEqualTo(STATUS_SENT);
+    assertThat(sent.getStatus()).isEqualTo(NotificationStatus.SENT);
     List<NotificationResponse> records = history();
     assertThat(records).hasSize(4)
         .extracting(NotificationResponse::getId)
@@ -179,7 +174,7 @@ class NotificationHttpIntegrationTest {
     HttpResponse<String> response = send("SMS", RECIPIENT, PAYLOAD);
     assertThat(response.statusCode()).isEqualTo(HttpStatus.OK.value());
     NotificationResponse sent = jsonMapper.readValue(response.body(), NotificationResponse.class);
-    assertThat(sent.getStatus()).isEqualTo(STATUS_SENT);
+    assertThat(sent.getStatus()).isEqualTo(NotificationStatus.SENT);
     assertThat(sent.getFailureCount()).isZero();
     Integer liveCountAfterSuccess = readFailureCount(NOTIFICATION_COUNTER_NAME);
     assertThat(liveCountAfterSuccess).isZero();
@@ -189,7 +184,7 @@ class NotificationHttpIntegrationTest {
 
     List<NotificationResponse> recordsAfterFailure = history();
     NotificationResponse latest = recordsAfterFailure.getFirst();
-    assertThat(latest.getStatus()).isEqualTo(STATUS_FAILED);
+    assertThat(latest.getStatus()).isEqualTo(NotificationStatus.FAILED);
     assertThat(latest.getMessage()).isEqualTo("SMTP Timeout");
     assertThat(latest.getFailureCount()).isEqualTo(1);
     Integer liveCountAfterFailure = readFailureCount(NOTIFICATION_COUNTER_NAME);
@@ -213,7 +208,7 @@ class NotificationHttpIntegrationTest {
 
     assertThat(response.statusCode()).isEqualTo(HttpStatus.OK.value());
     NotificationResponse sent = jsonMapper.readValue(response.body(), NotificationResponse.class);
-    assertThat(sent.getStatus()).isEqualTo(STATUS_SENT);
+    assertThat(sent.getStatus()).isEqualTo(NotificationStatus.SENT);
     assertThat(sent.getFailureCount()).isZero();
   }
 
@@ -239,7 +234,7 @@ class NotificationHttpIntegrationTest {
   @Test
   void failureCounterRollsBackWhenAttemptOutcomeCannotBeSaved() throws Exception {
     jdbcTemplate.execute(
-        "alter table notification_attempts add constraint reject_failed_attempt check (status <> 'E')");
+        "alter table notification_attempts add constraint reject_failed_attempt check (status <> 'FAILED')");
 
     HttpResponse<String> response = send("EMAIL", "error-user@example.com", PAYLOAD);
 
@@ -249,7 +244,7 @@ class NotificationHttpIntegrationTest {
 
     List<NotificationResponse> records = history();
     assertThat(records).singleElement().satisfies(saved -> {
-      assertThat(saved.getStatus()).isEqualTo(STATUS_NEW);
+      assertThat(saved.getStatus()).isEqualTo(NotificationStatus.PENDING);
       assertThat(saved.getFailureCount()).isZero();
     });
   }
@@ -266,7 +261,7 @@ class NotificationHttpIntegrationTest {
 
     List<NotificationResponse> records = history();
     assertThat(records).extracting(NotificationResponse::getStatus)
-        .containsExactly(STATUS_REJECTED, STATUS_FAILED, STATUS_FAILED, STATUS_FAILED);
+        .containsExactly(NotificationStatus.SKIPPED, NotificationStatus.FAILED, NotificationStatus.FAILED, NotificationStatus.FAILED);
 
     NotificationResponse rejected = records.getFirst();
     assertThat(rejected.getRecipient()).isEqualTo(RECIPIENT);
@@ -289,9 +284,11 @@ class NotificationHttpIntegrationTest {
     JsonNode body = jsonMapper.readTree(response.body());
     assertThat(body.has("recipient")).isTrue();
     assertThat(body.has("target")).isFalse();
+    assertThat(body.has("blocked")).isFalse();
+    assertThat(body.path("status").asString()).isEqualTo("SENT");
     assertThat(sent.getRecipient()).isEqualTo(RECIPIENT);
     assertThat(sent.getId()).isPositive();
-    assertThat(sent.getStatus()).isEqualTo(STATUS_SENT);
+    assertThat(sent.getStatus()).isEqualTo(NotificationStatus.SENT);
     assertThat(sent.getDispatchCount()).isEqualTo(1);
     assertThat(sent.getFailureCount()).isZero();
     List<NotificationResponse> records = history();
@@ -300,7 +297,7 @@ class NotificationHttpIntegrationTest {
       assertThat(saved.getType()).isEqualTo(type);
       assertThat(saved.getRecipient()).isEqualTo(RECIPIENT);
       assertThat(saved.getPayload()).isEqualTo(PAYLOAD);
-      assertThat(saved.getStatus()).isEqualTo(STATUS_SENT);
+      assertThat(saved.getStatus()).isEqualTo(NotificationStatus.SENT);
     });
   }
 
@@ -348,7 +345,7 @@ class NotificationHttpIntegrationTest {
     assertThat(response.statusCode()).isEqualTo(HttpStatus.OK.value());
     NotificationResponse latest = jsonMapper.readValue(response.body(), NotificationResponse.class);
     assertThat(latest.getType()).isEqualTo("FAX");
-    assertThat(latest.getStatus()).isEqualTo(STATUS_UNSUPPORTED);
+    assertThat(latest.getStatus()).isEqualTo(NotificationStatus.UNSUPPORTED_TYPE);
     assertThat(latest.getMessage()).isEqualTo("Unsupported type: FAX");
 
     List<NotificationResponse> records = history();
