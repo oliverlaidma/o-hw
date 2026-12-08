@@ -4,6 +4,5 @@ public enum NotificationStatus {
     PENDING,
     SENT,
     FAILED,
-    UNSUPPORTED_TYPE,
     SKIPPED
 }

@@ -100,18 +100,10 @@ public class NotificationRepository {
         }
     }
 
-    public void recordUnsupportedType(long id, String type) {
-        updateAttemptStatus(id, NotificationStatus.UNSUPPORTED_TYPE, "Unsupported type: " + type);
-    }
-
     public void markAsSkipped(long id, String message) {
-        updateAttemptStatus(id, NotificationStatus.SKIPPED, message);
-    }
-
-    private void updateAttemptStatus(long id, NotificationStatus status, String message) {
         jdbcTemplate.update(
                 "update notification_attempts set status = ?, status_message = ?, updated_at = ? where id = ?",
-                status.name(),
+                NotificationStatus.SKIPPED.name(),
                 shorten(message),
                 new Timestamp(System.currentTimeMillis()),
                 id);

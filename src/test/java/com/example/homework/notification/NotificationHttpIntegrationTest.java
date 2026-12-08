@@ -49,7 +49,7 @@ class NotificationHttpIntegrationTest {
     @ParameterizedTest
     @NullAndEmptySource
     @ValueSource(strings = {"   "})
-    void missingTypeIsRecordedAsUnsupported(String type) throws Exception {
+    void missingTypeIsRejectedBeforeOpeningDispatch(String type) throws Exception {
         HttpResponse<String> response = send(type, RECIPIENT, PAYLOAD);
 
         assertThat(response.statusCode()).isEqualTo(HttpStatus.BAD_REQUEST.value());
@@ -57,11 +57,7 @@ class NotificationHttpIntegrationTest {
         assertThat(problem.path("detail").asString()).isEqualTo("Notification type is required.");
 
         List<NotificationResponse> records = history();
-
-        assertThat(records).singleElement().satisfies(saved -> {
-            assertThat(saved.getType()).isEmpty();
-            assertThat(saved.getStatus()).isEqualTo(NotificationStatus.UNSUPPORTED_TYPE);
-        });
+        assertThat(records).isEmpty();
     }
 
     @ParameterizedTest
@@ -285,6 +281,9 @@ class NotificationHttpIntegrationTest {
             assertThat(failedResponse.statusCode()).isEqualTo(HttpStatus.GATEWAY_TIMEOUT.value());
         }
 
+        HttpResponse<String> invalidResponse = send("FAX", RECIPIENT, PAYLOAD);
+        assertThat(invalidResponse.statusCode()).isEqualTo(HttpStatus.UNPROCESSABLE_CONTENT.value());
+
         HttpResponse<String> rejectedResponse = send("SMS", RECIPIENT, PAYLOAD);
         assertThat(rejectedResponse.statusCode()).isEqualTo(HttpStatus.SERVICE_UNAVAILABLE.value());
         JsonNode problem = jsonMapper.readTree(rejectedResponse.body());
@@ -363,7 +362,7 @@ class NotificationHttpIntegrationTest {
     }
 
     @Test
-    void latestReturnsTheNewestAttemptEvenWhenItWasUnsupported() throws Exception {
+    void unsupportedTypeLeavesLatestAttemptAndHistoryUnchanged() throws Exception {
         HttpResponse<String> sentResponse = send("EMAIL", RECIPIENT, PAYLOAD);
         assertThat(sentResponse.statusCode()).isEqualTo(HttpStatus.OK.value());
 
@@ -376,13 +375,14 @@ class NotificationHttpIntegrationTest {
 
         assertThat(response.statusCode()).isEqualTo(HttpStatus.OK.value());
         NotificationResponse latest = jsonMapper.readValue(response.body(), NotificationResponse.class);
-        assertThat(latest.getType()).isEqualTo("FAX");
-        assertThat(latest.getStatus()).isEqualTo(NotificationStatus.UNSUPPORTED_TYPE);
-        assertThat(latest.getMessage()).isEqualTo("Unsupported type: FAX");
+        NotificationResponse sent = jsonMapper.readValue(sentResponse.body(), NotificationResponse.class);
+        assertThat(latest).usingRecursiveComparison().isEqualTo(sent);
 
         List<NotificationResponse> records = history();
-        NotificationResponse latestInHistory = records.getFirst();
-        assertThat(latest).usingRecursiveComparison().isEqualTo(latestInHistory);
+        assertThat(records).singleElement().satisfies(saved ->
+                assertThat(saved).usingRecursiveComparison().isEqualTo(sent));
+        Integer failureCount = readFailureCount(NOTIFICATION_COUNTER_NAME);
+        assertThat(failureCount).isZero();
     }
 
     private HttpResponse<String> get(String path) throws Exception {

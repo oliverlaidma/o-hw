@@ -42,6 +42,15 @@ public class NotificationEngine {
             throw new MissingRecipientException();
         }
 
+        if (safeType.isEmpty()) {
+            throw new MissingNotificationTypeException();
+        }
+
+        INotificationHandler handler = REGISTRY.get(safeType);
+        if (handler == null) {
+            throw new UnsupportedNotificationTypeException(safeType);
+        }
+
         if (safeRecipient.toLowerCase().contains("blocked")) {
             throw new RecipientBlockedException();
         }
@@ -57,16 +66,6 @@ public class NotificationEngine {
             CircuitBreakerOpenException exception = new CircuitBreakerOpenException();
             repository.markAsSkipped(id, exception.getMessage());
             throw exception;
-        }
-
-        INotificationHandler handler = REGISTRY.get(safeType);
-        if (handler == null) {
-            System.out.println("LOGGING TO DB: Unknown type attempted -> " + type);
-            repository.recordUnsupportedType(id, safeType);
-            if (safeType.isEmpty()) {
-                throw new MissingNotificationTypeException();
-            }
-            throw new UnsupportedNotificationTypeException(safeType);
         }
 
         try {
