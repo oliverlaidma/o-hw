@@ -35,6 +35,7 @@ class NotificationHttpIntegrationTest {
 
     private static final String BASE_PATH = "/api/notifications";
     private static final String RECIPIENT = "buyer@example.com";
+    private static final String LISTED_RECIPIENT = "listed@example.com";
     private static final String PAYLOAD = "hello";
     private static final String EMAIL_COUNTER_NAME = "NOTIFICATION_EMAIL";
     private static final String SMS_COUNTER_NAME = "NOTIFICATION_SMS";
@@ -99,15 +100,32 @@ class NotificationHttpIntegrationTest {
     }
 
     @Test
-    void recipientContainingBlockedIsRejectedBeforeOpeningDispatch() throws Exception {
-        HttpResponse<String> response = send("EMAIL", "test-BLOCKED-user@example.com", PAYLOAD);
+    void listedRecipientIsRejectedBeforeRecordingAnAttempt() throws Exception {
+        jdbcTemplate.update("insert into blocked_recipients (recipient) values (?)", LISTED_RECIPIENT);
 
-        assertThat(response.statusCode()).isEqualTo(HttpStatus.FORBIDDEN.value());
-        JsonNode problem = jsonMapper.readTree(response.body());
-        assertThat(problem.path("detail").asString()).isEqualTo("Recipient is blocked.");
+        for (String type : List.of("EMAIL", "SMS", "PUSH")) {
+            HttpResponse<String> response = send(type, " " + LISTED_RECIPIENT + " ", PAYLOAD);
+
+            assertThat(response.statusCode()).isEqualTo(HttpStatus.FORBIDDEN.value());
+            JsonNode problem = jsonMapper.readTree(response.body());
+            assertThat(problem.path("detail").asString()).isEqualTo("Recipient is blocked.");
+        }
 
         List<NotificationResponse> records = history();
         assertThat(records).isEmpty();
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"unlisted@example.com", "LISTED@example.com", "blocked-user@example.com"})
+    void recipientWithoutAnExactBlacklistMatchCanDispatch(String recipient) throws Exception {
+        jdbcTemplate.update("insert into blocked_recipients (recipient) values (?)", LISTED_RECIPIENT);
+
+        HttpResponse<String> response = send("EMAIL", recipient, PAYLOAD);
+
+        assertThat(response.statusCode()).isEqualTo(HttpStatus.OK.value());
+        NotificationResponse sent = jsonMapper.readValue(response.body(), NotificationResponse.class);
+        assertThat(sent.getRecipient()).isEqualTo(recipient);
+        assertThat(sent.getStatus()).isEqualTo(NotificationStatus.SENT);
     }
 
     @Test

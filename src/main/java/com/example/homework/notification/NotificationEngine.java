@@ -30,6 +30,7 @@ public class NotificationEngine {
             "PUSH", new PushHandler());
 
     private final NotificationRepository repository;
+    private final RecipientBlacklistRepository recipientBlacklistRepository;
     private final FailureCounterRepository failureCounterRepository;
     private final TransactionTemplate transactionTemplate;
 
@@ -53,7 +54,7 @@ public class NotificationEngine {
             throw new UnsupportedNotificationTypeException(safeType);
         }
 
-        if (safeRecipient.toLowerCase().contains("blocked")) {
+        if (recipientBlacklistRepository.isBlocked(safeRecipient)) {
             throw new RecipientBlockedException();
         }
 
