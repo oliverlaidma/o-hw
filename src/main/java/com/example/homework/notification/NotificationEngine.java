@@ -21,7 +21,6 @@ public class NotificationEngine {
 
     private static final int RECENT_ATTEMPT_LIMIT = 3;
     private static final int CIRCUIT_BREAKER_FAILURE_LIMIT = 3;
-    private static final String NOTIFICATION_COUNTER_NAME = "NOTIFICATION";
     private static final Map<String, INotificationHandler> REGISTRY = Map.of(
             "EMAIL", new EmailHandler(),
             "SMS", new SmsHandler(),
@@ -59,7 +58,8 @@ public class NotificationEngine {
             throw new RecipientRateLimitedException();
         }
 
-        int consecutiveFailureCount = failureCounterRepository.getConsecutiveFailureCount(NOTIFICATION_COUNTER_NAME);
+        String counterName = "NOTIFICATION_" + safeType;
+        int consecutiveFailureCount = failureCounterRepository.getConsecutiveFailureCount(counterName);
         long id = repository.createNotificationAttempt(safeType, safeRecipient, safePayload, consecutiveFailureCount);
 
         if (consecutiveFailureCount >= CIRCUIT_BREAKER_FAILURE_LIMIT) {
@@ -72,14 +72,14 @@ public class NotificationEngine {
             handler.execute(safeRecipient, safePayload);
         } catch (Exception e) {
             transactionTemplate.executeWithoutResult(_ -> {
-                int failureCountSnapshot = failureCounterRepository.incrementConsecutiveFailureCount(NOTIFICATION_COUNTER_NAME);
+                int failureCountSnapshot = failureCounterRepository.incrementConsecutiveFailureCount(counterName);
                 repository.markAsFailed(id, safeRecipient, e.getMessage(), failureCountSnapshot);
             });
             throw e;
         }
 
         transactionTemplate.executeWithoutResult(_ -> {
-            failureCounterRepository.resetConsecutiveFailureCount(NOTIFICATION_COUNTER_NAME);
+            failureCounterRepository.resetConsecutiveFailureCount(counterName);
             repository.markAsSent(id);
         });
         return repository.getDispatchById(id);

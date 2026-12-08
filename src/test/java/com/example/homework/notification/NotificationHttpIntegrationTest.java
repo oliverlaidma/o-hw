@@ -33,7 +33,9 @@ class NotificationHttpIntegrationTest {
     private static final String BASE_PATH = "/api/notifications";
     private static final String RECIPIENT = "buyer@example.com";
     private static final String PAYLOAD = "hello";
-    private static final String NOTIFICATION_COUNTER_NAME = "NOTIFICATION";
+    private static final String EMAIL_COUNTER_NAME = "NOTIFICATION_EMAIL";
+    private static final String SMS_COUNTER_NAME = "NOTIFICATION_SMS";
+    private static final String PUSH_COUNTER_NAME = "NOTIFICATION_PUSH";
     private static final Duration REQUEST_TIMEOUT = Duration.ofSeconds(10);
     private static final HttpClient CLIENT = HttpClient.newHttpClient();
 
@@ -159,7 +161,7 @@ class NotificationHttpIntegrationTest {
     }
 
     @Test
-    void successfulDispatchResetsTheFailureCountBeforeTheCircuitOpens() throws Exception {
+    void successfulEmailDispatchResetsItsFailureCountBeforeTheCircuitOpens() throws Exception {
         for (int failure = 0; failure < 2; failure++) {
             HttpResponse<String> failedResponse = send("EMAIL", "error-user@example.com", "boom");
             assertThat(failedResponse.statusCode()).isEqualTo(HttpStatus.GATEWAY_TIMEOUT.value());
@@ -168,15 +170,15 @@ class NotificationHttpIntegrationTest {
         List<NotificationResponse> recordsBeforeSuccess = history();
         NotificationResponse lastFailure = recordsBeforeSuccess.getFirst();
         assertThat(lastFailure.getFailureCount()).isEqualTo(2);
-        Integer liveCountBeforeSuccess = readFailureCount(NOTIFICATION_COUNTER_NAME);
+        Integer liveCountBeforeSuccess = readFailureCount(EMAIL_COUNTER_NAME);
         assertThat(liveCountBeforeSuccess).isEqualTo(2);
 
-        HttpResponse<String> response = send("SMS", RECIPIENT, PAYLOAD);
+        HttpResponse<String> response = send("EMAIL", RECIPIENT, PAYLOAD);
         assertThat(response.statusCode()).isEqualTo(HttpStatus.OK.value());
         NotificationResponse sent = jsonMapper.readValue(response.body(), NotificationResponse.class);
         assertThat(sent.getStatus()).isEqualTo(NotificationStatus.SENT);
         assertThat(sent.getFailureCount()).isZero();
-        Integer liveCountAfterSuccess = readFailureCount(NOTIFICATION_COUNTER_NAME);
+        Integer liveCountAfterSuccess = readFailureCount(EMAIL_COUNTER_NAME);
         assertThat(liveCountAfterSuccess).isZero();
 
         HttpResponse<String> failedResponse = send("EMAIL", "error-user@example.com", "boom");
@@ -187,7 +189,7 @@ class NotificationHttpIntegrationTest {
         assertThat(latest.getStatus()).isEqualTo(NotificationStatus.FAILED);
         assertThat(latest.getMessage()).isEqualTo("SMTP Timeout");
         assertThat(latest.getFailureCount()).isEqualTo(1);
-        Integer liveCountAfterFailure = readFailureCount(NOTIFICATION_COUNTER_NAME);
+        Integer liveCountAfterFailure = readFailureCount(EMAIL_COUNTER_NAME);
         assertThat(liveCountAfterFailure).isEqualTo(1);
     }
 
@@ -206,7 +208,7 @@ class NotificationHttpIntegrationTest {
                 previousFailure.getId());
         assertThat(updatedRows).isEqualTo(1);
 
-        HttpResponse<String> response = send("SMS", RECIPIENT, PAYLOAD);
+        HttpResponse<String> response = send("EMAIL", RECIPIENT, PAYLOAD);
 
         assertThat(response.statusCode()).isEqualTo(HttpStatus.OK.value());
         NotificationResponse sent = jsonMapper.readValue(response.body(), NotificationResponse.class);
@@ -229,6 +231,8 @@ class NotificationHttpIntegrationTest {
         HttpResponse<String> success = send("SMS", RECIPIENT, PAYLOAD);
         assertThat(success.statusCode()).isEqualTo(HttpStatus.OK.value());
 
+        Integer savedEmailFailureCount = readFailureCount(EMAIL_COUNTER_NAME);
+        assertThat(savedEmailFailureCount).isEqualTo(1);
         Integer savedOtherFailureCount = readFailureCount(otherCounter);
         assertThat(savedOtherFailureCount).isEqualTo(otherFailureCount);
     }
@@ -241,7 +245,7 @@ class NotificationHttpIntegrationTest {
         HttpResponse<String> response = send("EMAIL", "error-user@example.com", PAYLOAD);
 
         assertThat(response.statusCode()).isEqualTo(HttpStatus.INTERNAL_SERVER_ERROR.value());
-        Integer failureCount = readFailureCount(NOTIFICATION_COUNTER_NAME);
+        Integer failureCount = readFailureCount(EMAIL_COUNTER_NAME);
         assertThat(failureCount).isZero();
 
         List<NotificationResponse> records = history();
@@ -257,14 +261,14 @@ class NotificationHttpIntegrationTest {
         jdbcTemplate.update(
                 "update failure_counter set consecutive_failure_count = ? where counter_name = ?",
                 existingFailureCount,
-                NOTIFICATION_COUNTER_NAME);
+                SMS_COUNTER_NAME);
         jdbcTemplate.execute(
                 "alter table notification_attempts add constraint reject_sent_attempt check (status <> 'SENT')");
 
         HttpResponse<String> response = send("SMS", RECIPIENT, PAYLOAD);
 
         assertThat(response.statusCode()).isEqualTo(HttpStatus.INTERNAL_SERVER_ERROR.value());
-        Integer failureCount = readFailureCount(NOTIFICATION_COUNTER_NAME);
+        Integer failureCount = readFailureCount(SMS_COUNTER_NAME);
         assertThat(failureCount).isEqualTo(existingFailureCount);
 
         List<NotificationResponse> records = history();
@@ -275,7 +279,7 @@ class NotificationHttpIntegrationTest {
     }
 
     @Test
-    void openCircuitRecordsTheNextAttemptAsRejected() throws Exception {
+    void openEmailCircuitSkipsEmailButAllowsSmsAndPush() throws Exception {
         for (int failure = 0; failure < 3; failure++) {
             HttpResponse<String> failedResponse = send("EMAIL", "error-user@example.com", PAYLOAD);
             assertThat(failedResponse.statusCode()).isEqualTo(HttpStatus.GATEWAY_TIMEOUT.value());
@@ -284,23 +288,39 @@ class NotificationHttpIntegrationTest {
         HttpResponse<String> invalidResponse = send("FAX", RECIPIENT, PAYLOAD);
         assertThat(invalidResponse.statusCode()).isEqualTo(HttpStatus.UNPROCESSABLE_CONTENT.value());
 
-        HttpResponse<String> rejectedResponse = send("SMS", RECIPIENT, PAYLOAD);
+        HttpResponse<String> smsResponse = send("SMS", RECIPIENT, PAYLOAD);
+        assertThat(smsResponse.statusCode()).isEqualTo(HttpStatus.OK.value());
+        HttpResponse<String> pushResponse = send("PUSH", RECIPIENT, PAYLOAD);
+        assertThat(pushResponse.statusCode()).isEqualTo(HttpStatus.OK.value());
+
+        HttpResponse<String> rejectedResponse = send("EMAIL", RECIPIENT, PAYLOAD);
         assertThat(rejectedResponse.statusCode()).isEqualTo(HttpStatus.SERVICE_UNAVAILABLE.value());
         JsonNode problem = jsonMapper.readTree(rejectedResponse.body());
         assertThat(problem.path("detail").asString()).isEqualTo("Circuit breaker is open.");
 
         List<NotificationResponse> records = history();
         assertThat(records).extracting(NotificationResponse::getStatus)
-                .containsExactly(NotificationStatus.SKIPPED, NotificationStatus.FAILED, NotificationStatus.FAILED, NotificationStatus.FAILED);
+                .containsExactly(
+                        NotificationStatus.SKIPPED, NotificationStatus.SENT, NotificationStatus.SENT,
+                        NotificationStatus.FAILED, NotificationStatus.FAILED, NotificationStatus.FAILED);
+        assertThat(records).extracting(NotificationResponse::getType)
+                .containsExactly("EMAIL", "PUSH", "SMS", "EMAIL", "EMAIL", "EMAIL");
 
         NotificationResponse rejected = records.getFirst();
         assertThat(rejected.getRecipient()).isEqualTo(RECIPIENT);
         assertThat(rejected.getFailureCount()).isEqualTo(3);
         assertThat(rejected.getMessage()).isEqualTo("Circuit breaker OPEN via database state.");
 
-        List<NotificationResponse> failedAttempts = records.subList(1, records.size());
+        List<NotificationResponse> failedAttempts = records.subList(3, records.size());
         assertThat(failedAttempts).extracting(NotificationResponse::getMessage)
                 .containsOnly("SMTP Timeout");
+
+        Integer emailFailureCount = readFailureCount(EMAIL_COUNTER_NAME);
+        Integer smsFailureCount = readFailureCount(SMS_COUNTER_NAME);
+        Integer pushFailureCount = readFailureCount(PUSH_COUNTER_NAME);
+        assertThat(emailFailureCount).isEqualTo(3);
+        assertThat(smsFailureCount).isZero();
+        assertThat(pushFailureCount).isZero();
     }
 
     @ParameterizedTest
@@ -381,7 +401,7 @@ class NotificationHttpIntegrationTest {
         List<NotificationResponse> records = history();
         assertThat(records).singleElement().satisfies(saved ->
                 assertThat(saved).usingRecursiveComparison().isEqualTo(sent));
-        Integer failureCount = readFailureCount(NOTIFICATION_COUNTER_NAME);
+        Integer failureCount = readFailureCount(EMAIL_COUNTER_NAME);
         assertThat(failureCount).isZero();
     }
 

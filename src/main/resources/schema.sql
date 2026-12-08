@@ -25,4 +25,6 @@ create table failure_counter
 );
 
 insert into failure_counter (counter_name, consecutive_failure_count)
-values ('NOTIFICATION', 0);
+values ('NOTIFICATION_EMAIL', 0),
+       ('NOTIFICATION_SMS', 0),
+       ('NOTIFICATION_PUSH', 0);
