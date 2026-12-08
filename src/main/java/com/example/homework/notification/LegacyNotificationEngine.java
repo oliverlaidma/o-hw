@@ -86,17 +86,17 @@ public class LegacyNotificationEngine implements InitializingBean {
       public LegacyNotificationResponse mapRow(java.sql.ResultSet rs, int rowNum) throws java.sql.SQLException {
         LegacyNotificationResponse response = new LegacyNotificationResponse();
         response.setId(rs.getLong("id"));
-        response.setType(rs.getString("tp"));
-        response.setTarget(rs.getString("tgt"));
-        response.setPayload(rs.getString("pld"));
-        response.setStatus(rs.getString("st"));
-        response.setFailureCount(rs.getInt("fc"));
-        response.setDispatchCount(rs.getInt("dc"));
-        response.setBlocked("Y".equals(rs.getString("bl")) ? "Y" : "N");
-        response.setMessage(rs.getString("lm"));
+        response.setType(rs.getString("notification_type"));
+        response.setTarget(rs.getString("recipient"));
+        response.setPayload(rs.getString("payload"));
+        response.setStatus(rs.getString("status"));
+        response.setFailureCount(rs.getInt("consecutive_failure_count"));
+        response.setDispatchCount(rs.getInt("dispatch_count"));
+        response.setBlocked("Y".equals(rs.getString("blocked")) ? "Y" : "N");
+        response.setMessage(rs.getString("status_message"));
 
-        response.setCreatedAt(rs.getTimestamp("crt"));
-        response.setUpdatedAt(rs.getTimestamp("upd"));
+        response.setCreatedAt(rs.getTimestamp("created_at"));
+        response.setUpdatedAt(rs.getTimestamp("updated_at"));
         return response;
       }
     };
@@ -112,9 +112,9 @@ public class LegacyNotificationEngine implements InitializingBean {
 
       Integer recentCount = jdbcTemplate.queryForObject(
           "select count(*) "
-              + "from ntf_tx "
-              + "where tgt = ? "
-              + "  and crt >= dateadd('minute', -1, current_timestamp)",
+              + "from notification_attempts "
+              + "where recipient = ? "
+              + "  and created_at >= dateadd('minute', -1, current_timestamp)",
           Integer.class,
           target);
 
@@ -129,7 +129,8 @@ public class LegacyNotificationEngine implements InitializingBean {
       final Timestamp now = new Timestamp(System.currentTimeMillis());
 
       jdbcTemplate.update(
-          "insert into ntf_tx(id, tp, tgt, pld, st, fc, dc, bl, lm, crt, upd) "
+          "insert into notification_attempts(id, notification_type, recipient, payload, status, consecutive_failure_count, "
+              + "dispatch_count, blocked, status_message, created_at, updated_at) "
               + "values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
           Long.valueOf(id),
           type,
@@ -148,14 +149,14 @@ public class LegacyNotificationEngine implements InitializingBean {
 
     private long getNextId() {
       Long maxId = jdbcTemplate.queryForObject(
-          "select coalesce(max(id), 0) from ntf_tx",
+          "select coalesce(max(id), 0) from notification_attempts",
           Long.class);
       return (maxId == null ? 0L : maxId.longValue()) + 1L;
     }
 
     public int getFailureCountFromDatabase() {
       List<Integer> results = jdbcTemplate.query(
-          "select fc from ntf_tx order by id desc limit 1",
+          "select consecutive_failure_count from notification_attempts order by id desc limit 1",
           new RowMapper<Integer>() {
             @Override
             public Integer mapRow(ResultSet resultSet, int rowNum) throws SQLException {
@@ -175,7 +176,7 @@ public class LegacyNotificationEngine implements InitializingBean {
     public void recordDatabaseFailure(long id, String target, String error) {
       int nextFailureCount = getFailureCountFromDatabase() + 1;
       jdbcTemplate.update(
-          "update ntf_tx set st = ?, fc = ?, lm = ?, upd = ? where id = ?",
+          "update notification_attempts set status = ?, consecutive_failure_count = ?, status_message = ?, updated_at = ? where id = ?",
           "E",
           Integer.valueOf(nextFailureCount),
           shorten(error),
@@ -193,7 +194,7 @@ public class LegacyNotificationEngine implements InitializingBean {
 
     public void resetDatabaseFailures(long id) {
       jdbcTemplate.update(
-          "update ntf_tx set st = ?, fc = ?, lm = ?, upd = ? where id = ?",
+          "update notification_attempts set status = ?, consecutive_failure_count = ?, status_message = ?, updated_at = ? where id = ?",
           "S",
           Integer.valueOf(0),
           "SENT",
@@ -203,7 +204,7 @@ public class LegacyNotificationEngine implements InitializingBean {
 
     public void recordUnsupportedType(long id, String type) {
       jdbcTemplate.update(
-          "update ntf_tx set st = ?, lm = ?, upd = ? where id = ?",
+          "update notification_attempts set status = ?, status_message = ?, updated_at = ? where id = ?",
           "U",
           shorten("Unsupported type: " + type),
           new Timestamp(System.currentTimeMillis()),
@@ -212,7 +213,7 @@ public class LegacyNotificationEngine implements InitializingBean {
 
     public void markAsSkipped(long id, String message) {
       jdbcTemplate.update(
-          "update ntf_tx set st = ?, lm = ?, upd = ? where id = ?",
+          "update notification_attempts set status = ?, status_message = ?, updated_at = ? where id = ?",
           "R",
           shorten(message),
           new Timestamp(System.currentTimeMillis()),
@@ -221,7 +222,7 @@ public class LegacyNotificationEngine implements InitializingBean {
 
     public int getTotalDispatches() {
       Integer latestDispatchCount = jdbcTemplate.queryForObject(
-          "select coalesce(max(dc), 0) from ntf_tx",
+          "select coalesce(max(dispatch_count), 0) from notification_attempts",
           Integer.class);
       if (latestDispatchCount == null) {
         return 0;
@@ -231,7 +232,7 @@ public class LegacyNotificationEngine implements InitializingBean {
 
     public LegacyNotificationResponse getLatestState() {
       List<LegacyNotificationResponse> items = jdbcTemplate.query(
-          "select * from ntf_tx order by id desc limit 1",
+          "select * from notification_attempts order by id desc limit 1",
           rowMapper);
       if (items.isEmpty()) {
         return null;
@@ -241,20 +242,20 @@ public class LegacyNotificationEngine implements InitializingBean {
 
     public LegacyNotificationResponse getDispatchById(long id) {
       return jdbcTemplate.queryForObject(
-          "select * from ntf_tx where id = ?",
+          "select * from notification_attempts where id = ?",
           rowMapper,
           Long.valueOf(id));
     }
 
     public List<LegacyNotificationResponse> getHistory() {
       return jdbcTemplate.query(
-          "select * from ntf_tx order by id desc limit 20",
+          "select * from notification_attempts order by id desc limit 20",
           rowMapper);
     }
 
     private long findLatestId() {
       List<Long> ids = jdbcTemplate.query(
-          "select id from ntf_tx order by id desc limit 1",
+          "select id from notification_attempts order by id desc limit 1",
           new RowMapper<Long>() {
             @Override
             public Long mapRow(ResultSet resultSet, int rowNum) throws SQLException {

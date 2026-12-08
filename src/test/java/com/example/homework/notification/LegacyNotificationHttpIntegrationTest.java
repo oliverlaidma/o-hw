@@ -1,0 +1,314 @@
+package com.example.homework.notification;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
+
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.NullAndEmptySource;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.web.server.LocalServerPort;
+import org.springframework.http.HttpStatus;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.annotation.DirtiesContext;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.json.JsonMapper;
+
+@SpringBootTest(
+    webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
+    properties = "spring.datasource.url=jdbc:h2:mem:notification_http_test;MODE=PostgreSQL")
+@DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_EACH_TEST_METHOD)
+class LegacyNotificationHttpIntegrationTest {
+
+  private static final String BASE_PATH = "/api/legacy/notifications";
+  private static final String RECIPIENT = "buyer@example.com";
+  private static final String PAYLOAD = "hello";
+  private static final String STATUS_SENT = "S";
+  private static final String STATUS_FAILED = "E";
+  private static final String STATUS_UNSUPPORTED = "U";
+  private static final String STATUS_REJECTED = "R";
+  private static final Duration REQUEST_TIMEOUT = Duration.ofSeconds(10);
+  private static final HttpClient CLIENT = HttpClient.newHttpClient();
+
+  @LocalServerPort
+  private int port;
+
+  @Autowired
+  private JsonMapper jsonMapper;
+
+  @Autowired
+  private JdbcTemplate jdbcTemplate;
+
+  @ParameterizedTest
+  @NullAndEmptySource
+  void missingTypeIsRecordedAsUnsupported(String type) throws Exception {
+    HttpResponse<String> response = send(type, RECIPIENT, PAYLOAD);
+
+    assertThat(response.statusCode()).isEqualTo(HttpStatus.INTERNAL_SERVER_ERROR.value());
+
+    List<LegacyNotificationResponse> records = history();
+
+    assertThat(records).singleElement().satisfies(saved -> {
+      assertThat(saved.getType()).isEmpty();
+      assertThat(saved.getStatus()).isEqualTo(STATUS_UNSUPPORTED);
+    });
+  }
+
+  @ParameterizedTest
+  @NullAndEmptySource
+  @ValueSource(strings = {"   "})
+  void missingTargetIsRejectedBeforeOpeningDispatch(String target) throws Exception {
+    HttpResponse<String> response = send("EMAIL", target, PAYLOAD);
+
+    assertThat(response.statusCode()).isEqualTo(HttpStatus.INTERNAL_SERVER_ERROR.value());
+
+    List<LegacyNotificationResponse> records = history();
+    assertThat(records).isEmpty();
+  }
+
+  @ParameterizedTest
+  @NullAndEmptySource
+  void missingPayloadIsSavedAsAnEmptyString(String payload) throws Exception {
+    HttpResponse<String> response = send("EMAIL", RECIPIENT, payload);
+
+    assertThat(response.statusCode()).isEqualTo(HttpStatus.OK.value());
+
+    LegacyNotificationResponse sent = jsonMapper.readValue(response.body(), LegacyNotificationResponse.class);
+    assertThat(sent.getPayload()).isEmpty();
+
+    List<LegacyNotificationResponse> records = history();
+
+    assertThat(records).singleElement().satisfies(saved -> {
+      assertThat(saved.getId()).isEqualTo(sent.getId());
+      assertThat(saved.getPayload()).isEmpty();
+      assertThat(saved.getStatus()).isEqualTo(STATUS_SENT);
+    });
+  }
+
+  @Test
+  void targetContainingBlockedIsRejectedBeforeOpeningDispatch() throws Exception {
+    HttpResponse<String> response = send("EMAIL", "test-BLOCKED-user@example.com", PAYLOAD);
+
+    assertThat(response.statusCode()).isEqualTo(HttpStatus.INTERNAL_SERVER_ERROR.value());
+
+    List<LegacyNotificationResponse> records = history();
+    assertThat(records).isEmpty();
+  }
+
+  @Test
+  void fourthRecentAttemptIsRateLimitedOnlyForTheSameTarget() throws Exception {
+    for (int attempt = 0; attempt < 3; attempt++) {
+      HttpResponse<String> response = send("EMAIL", RECIPIENT, PAYLOAD);
+      assertThat(response.statusCode()).isEqualTo(HttpStatus.OK.value());
+    }
+
+    HttpResponse<String> rejectedResponse = send("SMS", RECIPIENT, PAYLOAD);
+    assertThat(rejectedResponse.statusCode()).isEqualTo(HttpStatus.INTERNAL_SERVER_ERROR.value());
+
+    List<LegacyNotificationResponse> records = history();
+    assertThat(records).hasSize(3).allSatisfy(saved -> {
+      assertThat(saved.getTarget()).isEqualTo(RECIPIENT);
+      assertThat(saved.getStatus()).isEqualTo(STATUS_SENT);
+    });
+
+    HttpResponse<String> allowed = send("PUSH", "another@example.com", PAYLOAD);
+    assertThat(allowed.statusCode()).isEqualTo(HttpStatus.OK.value());
+
+    LegacyNotificationResponse sent = jsonMapper.readValue(allowed.body(), LegacyNotificationResponse.class);
+    assertThat(sent.getStatus()).isEqualTo(STATUS_SENT);
+    assertThat(sent.getDispatchCount()).isEqualTo(4);
+  }
+
+  @Test
+  void attemptOutsideTheRateLimitWindowStopsCountingButRemainsInHistory() throws Exception {
+    for (int attempt = 0; attempt < 3; attempt++) {
+      HttpResponse<String> response = send("EMAIL", RECIPIENT, PAYLOAD);
+      assertThat(response.statusCode()).isEqualTo(HttpStatus.OK.value());
+    }
+
+    HttpResponse<String> rejectedResponse = send("EMAIL", RECIPIENT, PAYLOAD);
+    assertThat(rejectedResponse.statusCode()).isEqualTo(HttpStatus.INTERNAL_SERVER_ERROR.value());
+
+    List<LegacyNotificationResponse> recordsBeforeRetry = history();
+    long oldestAttemptId = recordsBeforeRetry.getLast().getId();
+    int updatedRows = jdbcTemplate.update(
+        "update notification_attempts set created_at = dateadd('minute', -2, current_timestamp) where id = ?",
+        oldestAttemptId);
+    assertThat(updatedRows).isEqualTo(1);
+
+    HttpResponse<String> retry = send("EMAIL", RECIPIENT, PAYLOAD);
+
+    assertThat(retry.statusCode()).isEqualTo(HttpStatus.OK.value());
+    LegacyNotificationResponse sent = jsonMapper.readValue(retry.body(), LegacyNotificationResponse.class);
+    assertThat(sent.getStatus()).isEqualTo(STATUS_SENT);
+    List<LegacyNotificationResponse> records = history();
+    assertThat(records).hasSize(4)
+        .extracting(LegacyNotificationResponse::getId)
+        .contains(sent.getId(), oldestAttemptId);
+  }
+
+  @Test
+  void successfulDispatchResetsTheFailureCountBeforeTheCircuitOpens() throws Exception {
+    for (int failure = 0; failure < 2; failure++) {
+      HttpResponse<String> failedResponse = send("EMAIL", "error-user@example.com", "boom");
+      assertThat(failedResponse.statusCode()).isEqualTo(HttpStatus.INTERNAL_SERVER_ERROR.value());
+    }
+
+    List<LegacyNotificationResponse> recordsBeforeSuccess = history();
+    LegacyNotificationResponse lastFailure = recordsBeforeSuccess.getFirst();
+    assertThat(lastFailure.getFailureCount()).isEqualTo(2);
+
+    HttpResponse<String> response = send("SMS", RECIPIENT, PAYLOAD);
+    assertThat(response.statusCode()).isEqualTo(HttpStatus.OK.value());
+    LegacyNotificationResponse sent = jsonMapper.readValue(response.body(), LegacyNotificationResponse.class);
+    assertThat(sent.getStatus()).isEqualTo(STATUS_SENT);
+    assertThat(sent.getFailureCount()).isZero();
+
+    HttpResponse<String> failedResponse = send("EMAIL", "error-user@example.com", "boom");
+    assertThat(failedResponse.statusCode()).isEqualTo(HttpStatus.INTERNAL_SERVER_ERROR.value());
+
+    List<LegacyNotificationResponse> recordsAfterFailure = history();
+    LegacyNotificationResponse latest = recordsAfterFailure.getFirst();
+    assertThat(latest.getStatus()).isEqualTo(STATUS_FAILED);
+    assertThat(latest.getMessage()).isEqualTo("SMTP Timeout");
+    assertThat(latest.getFailureCount()).isEqualTo(1);
+  }
+
+  @Test
+  void openCircuitRecordsTheNextAttemptAsRejected() throws Exception {
+    for (int failure = 0; failure < 3; failure++) {
+      HttpResponse<String> failedResponse = send("EMAIL", "error-user@example.com", PAYLOAD);
+      assertThat(failedResponse.statusCode()).isEqualTo(HttpStatus.INTERNAL_SERVER_ERROR.value());
+    }
+
+    HttpResponse<String> rejectedResponse = send("SMS", RECIPIENT, PAYLOAD);
+    assertThat(rejectedResponse.statusCode()).isEqualTo(HttpStatus.INTERNAL_SERVER_ERROR.value());
+
+    List<LegacyNotificationResponse> records = history();
+    assertThat(records).extracting(LegacyNotificationResponse::getStatus)
+        .containsExactly(STATUS_REJECTED, STATUS_FAILED, STATUS_FAILED, STATUS_FAILED);
+
+    LegacyNotificationResponse rejected = records.getFirst();
+    assertThat(rejected.getTarget()).isEqualTo(RECIPIENT);
+    assertThat(rejected.getFailureCount()).isEqualTo(3);
+    assertThat(rejected.getDispatchCount()).isEqualTo(4);
+    assertThat(rejected.getMessage()).isEqualTo("Circuit breaker OPEN via database state.");
+
+    List<LegacyNotificationResponse> failedAttempts = records.subList(1, records.size());
+    assertThat(failedAttempts).extracting(LegacyNotificationResponse::getMessage)
+        .containsOnly("SMTP Timeout");
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"EMAIL", "SMS", "PUSH"})
+  void validRequestIsRecordedAsSent(String type) throws Exception {
+    HttpResponse<String> response = send(type, RECIPIENT, PAYLOAD);
+
+    assertThat(response.statusCode()).isEqualTo(HttpStatus.OK.value());
+    LegacyNotificationResponse sent = jsonMapper.readValue(response.body(), LegacyNotificationResponse.class);
+    assertThat(sent.getId()).isPositive();
+    assertThat(sent.getStatus()).isEqualTo(STATUS_SENT);
+    assertThat(sent.getDispatchCount()).isEqualTo(1);
+    assertThat(sent.getFailureCount()).isZero();
+    List<LegacyNotificationResponse> records = history();
+    assertThat(records).singleElement().satisfies(saved -> {
+      assertThat(saved.getId()).isEqualTo(sent.getId());
+      assertThat(saved.getType()).isEqualTo(type);
+      assertThat(saved.getTarget()).isEqualTo(RECIPIENT);
+      assertThat(saved.getPayload()).isEqualTo(PAYLOAD);
+      assertThat(saved.getStatus()).isEqualTo(STATUS_SENT);
+    });
+  }
+
+  @Test
+  void historyReturnsAnEmptyArrayBeforeAnyDispatch() throws Exception {
+    List<LegacyNotificationResponse> records = history();
+    assertThat(records).isEmpty();
+  }
+
+  @Test
+  void historyReturnsOnlyTheNewestTwentyDispatchesInDescendingOrder() throws Exception {
+    List<Long> sentIds = new ArrayList<>();
+    for (int attempt = 1; attempt <= 21; attempt++) {
+      HttpResponse<String> response = send("EMAIL", "buyer-" + attempt + "@example.com", PAYLOAD);
+      assertThat(response.statusCode()).isEqualTo(HttpStatus.OK.value());
+      LegacyNotificationResponse sent = jsonMapper.readValue(response.body(), LegacyNotificationResponse.class);
+      sentIds.add(sent.getId());
+    }
+
+    List<Long> expectedIds = sentIds.subList(1, sentIds.size()).reversed();
+    List<LegacyNotificationResponse> records = history();
+
+    assertThat(records).extracting(LegacyNotificationResponse::getId)
+        .containsExactlyElementsOf(expectedIds);
+  }
+
+  @Test
+  void latestReturnsAnEmptyBodyBeforeAnyDispatch() throws Exception {
+    HttpResponse<String> response = get("/latest");
+
+    assertThat(response.statusCode()).isEqualTo(HttpStatus.OK.value());
+    assertThat(response.body()).isEmpty();
+  }
+
+  @Test
+  void latestReturnsTheNewestAttemptEvenWhenItWasUnsupported() throws Exception {
+    HttpResponse<String> sentResponse = send("EMAIL", RECIPIENT, PAYLOAD);
+    assertThat(sentResponse.statusCode()).isEqualTo(HttpStatus.OK.value());
+
+    HttpResponse<String> unsupportedResponse = send("FAX", RECIPIENT, PAYLOAD);
+    assertThat(unsupportedResponse.statusCode()).isEqualTo(HttpStatus.INTERNAL_SERVER_ERROR.value());
+
+    HttpResponse<String> response = get("/latest");
+
+    assertThat(response.statusCode()).isEqualTo(HttpStatus.OK.value());
+    LegacyNotificationResponse latest = jsonMapper.readValue(response.body(), LegacyNotificationResponse.class);
+    assertThat(latest.getType()).isEqualTo("FAX");
+    assertThat(latest.getStatus()).isEqualTo(STATUS_UNSUPPORTED);
+    assertThat(latest.getMessage()).isEqualTo("Unsupported type: FAX");
+
+    List<LegacyNotificationResponse> records = history();
+    LegacyNotificationResponse latestInHistory = records.getFirst();
+    assertThat(latest).usingRecursiveComparison().isEqualTo(latestInHistory);
+  }
+
+  private HttpResponse<String> get(String path) throws Exception {
+    HttpRequest request = request(path).GET().build();
+    return CLIENT.send(request, HttpResponse.BodyHandlers.ofString());
+  }
+
+  private HttpResponse<String> send(String type, String target, String payload) throws Exception {
+    String body = jsonMapper.createObjectNode()
+        .put("type", type)
+        .put("target", target)
+        .put("payload", payload)
+        .toString();
+    HttpRequest request = request("/send")
+        .header("Content-Type", "application/json")
+        .POST(HttpRequest.BodyPublishers.ofString(body))
+        .build();
+    return CLIENT.send(request, HttpResponse.BodyHandlers.ofString());
+  }
+
+  private List<LegacyNotificationResponse> history() throws Exception {
+    HttpResponse<String> response = get("/history");
+    assertThat(response.statusCode()).isEqualTo(HttpStatus.OK.value());
+    return jsonMapper.readValue(response.body(), new TypeReference<>() {
+    });
+  }
+
+  private HttpRequest.Builder request(String path) {
+    return HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + BASE_PATH + path))
+        .timeout(REQUEST_TIMEOUT)
+        .header("Accept", "application/json");
+  }
+}

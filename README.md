@@ -21,13 +21,14 @@ Open [notification history](http://localhost:8080/api/legacy/notifications/histo
 
 ### Decision log
 
-This list records the project decisions and their rationale. Commit messages describe the changes made to implement them.
+The README records why we made each decision. Commit messages trace the changes that implement it.
 
-- **Upgrade the toolchain to Java 27 and Gradle 9.9.3.** This gives the refactor a current Java baseline and lets everyone build with the same Gradle version through the wrapper.
-- **Run the service as a Spring Boot 4.2 application.** Embedded Tomcat lets developers start the service with a single Gradle task. Spring Boot takes over the setup previously defined in the WAR's XML files and manages compatible versions of Spring MVC, JDBC, Jackson, H2, and the test libraries.
-- **Replace `jdbc.properties` with `application.properties`.** The old Spring XML loaded `jdbc.properties` explicitly. Spring Boot reads `application.properties` automatically and uses the standard `spring.datasource.*` settings to configure the database connection and `JdbcTemplate`. The same file configures Jackson to preserve the API's millisecond timestamps.
-- **Use in-memory H2 for local development.** It starts with the app and runs the existing schema, so developers can exercise the service without setting up a separate database.
-- **Use the existing integration tests as the refactoring baseline.** The tests now run with JUnit Jupiter and load the application's Spring Boot configuration. They cover successful dispatch, blocked recipients, unsupported types, and rejection after repeated failures.
+- **Upgrade to Java 27 and Gradle 9.9.3.** For a full refactor, we chose the latest stable Java release available at the start of the work so newly written code would target a current Java version. Gradle 9.9.3 supports Java 27, and pinning it in the wrapper gives everyone the same build tool version.
+- **Adopt Spring Boot 4.2.** The assignment requires Spring Boot, and the starter WAR needed a separate servlet container. Embedded Tomcat gives reviewers a one-command startup. Spring Boot's dependency management keeps Spring MVC, JDBC, Jackson, H2, and the test libraries on compatible versions.
+- **Move application settings into `application.properties`.** The previous JDBC settings depended on XML to load them and assemble the datasource. Boot reads its standard datasource settings from this file automatically, so local database setup no longer needs custom wiring. The same file preserves the API's millisecond timestamp format so the framework upgrade does not change how clients read dates.
+- **Keep the starter project's in-memory H2 database.** Changing database engines was outside the scope of the refactor. H2 already lets reviewers start the app and run integration tests without provisioning a database service.
+- **Capture legacy behavior through HTTP integration tests before refactoring.** The order of the dispatch checks affects whether a failed request leaves a record, and small changes to the queries can alter history or rate limiting. Calling the endpoints with real H2 persistence gives us a baseline for both the responses and the stored outcomes as we reorganize the code.
+- **Give the notification table and columns descriptive names.** Abbreviations hid what the queries counted and what a row represented. `notification_attempts` describes what each row represents, including successful sends and attempts recorded as failed, unsupported, or rejected by the circuit breaker. Names such as `recipient`, `consecutive_failure_count`, and `created_at` make the dispatch and rate-limit queries readable where they are used.
 
 ## Objective
 
