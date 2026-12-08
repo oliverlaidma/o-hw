@@ -1,17 +1,14 @@
 package com.example.homework.notification;
 
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 
 import com.example.homework.failure.FailureCounterRepository;
 import com.example.homework.notification.exception.CircuitBreakerOpenException;
-import com.example.homework.notification.exception.MissingNotificationTypeException;
 import com.example.homework.notification.exception.MissingRecipientException;
 import com.example.homework.notification.exception.NotificationDeliveryTimeoutException;
 import com.example.homework.notification.exception.RecipientBlockedException;
 import com.example.homework.notification.exception.RecipientRateLimitedException;
-import com.example.homework.notification.exception.UnsupportedNotificationTypeException;
 import com.example.homework.recipient.RecipientBlacklistRepository;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -23,12 +20,10 @@ import org.springframework.transaction.support.TransactionTemplate;
 @Slf4j
 public class NotificationEngine {
 
-    private static final int RECENT_ATTEMPT_LIMIT = 3;
-    private static final int CIRCUIT_BREAKER_FAILURE_LIMIT = 3;
-    private static final Map<String, INotificationHandler> REGISTRY = Map.of(
-            "EMAIL", new EmailHandler(),
-            "SMS", new SmsHandler(),
-            "PUSH", new PushHandler());
+    private static final Map<NotificationChannel, INotificationHandler> REGISTRY = Map.of(
+            NotificationChannel.EMAIL, new EmailHandler(),
+            NotificationChannel.SMS, new SmsHandler(),
+            NotificationChannel.PUSH, new PushHandler());
 
     private final NotificationRepository repository;
     private final RecipientBlacklistRepository recipientBlacklistRepository;
@@ -38,7 +33,6 @@ public class NotificationEngine {
     public synchronized NotificationResponse processNotification(String type, String recipient, String payload)
             throws Exception {
 
-        String safeType = type != null ? type.trim().toUpperCase(Locale.ROOT) : "";
         String safeRecipient = recipient != null ? recipient.trim() : null;
         String safePayload = payload != null ? payload : "";
 
@@ -46,33 +40,27 @@ public class NotificationEngine {
             throw new MissingRecipientException();
         }
 
-        if (safeType.isEmpty()) {
-            throw new MissingNotificationTypeException();
-        }
+        NotificationChannel channel = NotificationChannel.fromRequestType(type);
+        INotificationHandler handler = REGISTRY.get(channel);
 
-        INotificationHandler handler = REGISTRY.get(safeType);
-        if (handler == null) {
-            throw new UnsupportedNotificationTypeException(safeType);
-        }
-
-        if (recipientBlacklistRepository.isBlocked(safeRecipient, safeType)) {
+        if (recipientBlacklistRepository.isBlocked(safeRecipient, channel.name())) {
             throw new RecipientBlockedException();
         }
 
-        if (repository.countRecentAttempts(safeRecipient) >= RECENT_ATTEMPT_LIMIT) {
+        if (repository.countRecentAttempts(safeRecipient, channel) >= channel.getRecentAttemptLimit()) {
             throw new RecipientRateLimitedException();
         }
 
-        String counterName = "NOTIFICATION_" + safeType;
+        String counterName = "NOTIFICATION_" + channel.name();
         int consecutiveFailureCount = failureCounterRepository.getConsecutiveFailureCount(counterName);
-        long id = repository.createNotificationAttempt(safeType, safeRecipient, safePayload, consecutiveFailureCount);
+        long id = repository.createNotificationAttempt(channel, safeRecipient, safePayload, consecutiveFailureCount);
 
         // Once open, the circuit stays open until the count is reset externally or the app restarts.
         // Automatic recovery was outside the assignment requirements.
-        if (consecutiveFailureCount >= CIRCUIT_BREAKER_FAILURE_LIMIT) {
+        if (consecutiveFailureCount >= channel.getCircuitBreakerFailureLimit()) {
             CircuitBreakerOpenException exception = new CircuitBreakerOpenException();
             repository.markAsSkipped(id, exception.getMessage());
-            log.info("Notification attempt id={} channel={} outcome={}", id, safeType, NotificationStatus.SKIPPED);
+            log.info("Notification attempt id={} channel={} outcome={}", id, channel, NotificationStatus.SKIPPED);
             throw exception;
         }
 
@@ -83,7 +71,7 @@ public class NotificationEngine {
                 int failureCountSnapshot = failureCounterRepository.incrementConsecutiveFailureCount(counterName);
                 repository.markAsFailed(id, e.getMessage(), failureCountSnapshot);
             });
-            log.warn("Notification attempt id={} channel={} outcome={}", id, safeType, NotificationStatus.FAILED);
+            log.warn("Notification attempt id={} channel={} outcome={}", id, channel, NotificationStatus.FAILED);
             throw e;
         }
 
@@ -91,7 +79,7 @@ public class NotificationEngine {
             failureCounterRepository.resetConsecutiveFailureCount(counterName);
             repository.markAsSent(id);
         });
-        log.info("Notification attempt id={} channel={} outcome={}", id, safeType, NotificationStatus.SENT);
+        log.info("Notification attempt id={} channel={} outcome={}", id, channel, NotificationStatus.SENT);
         return repository.getDispatchById(id);
     }
 

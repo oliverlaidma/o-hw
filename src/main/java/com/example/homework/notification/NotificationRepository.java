@@ -32,21 +32,25 @@ public class NotificationRepository {
         return response;
     };
 
-    public int countRecentAttempts(String recipient) {
+    public int countRecentAttempts(String recipient, NotificationChannel channel) {
         Integer recentCount = jdbcTemplate.queryForObject(
                 "select count(*) "
                         + "from notification_attempts "
                         + "where recipient = ? "
+                        + "  and notification_type = ? "
                         + "  and status <> ? "
-                        + "  and created_at >= dateadd('minute', -1, current_timestamp)",
+                        + "  and created_at >= dateadd('minute', ?, current_timestamp)",
                 Integer.class,
                 recipient,
-                NotificationStatus.SKIPPED.name());
+                channel.name(),
+                NotificationStatus.SKIPPED.name(),
+                -channel.getRateLimitWindowMinutes());
 
         return recentCount == null ? 0 : recentCount;
     }
 
-    public long createNotificationAttempt(String type, String recipient, String payload, int failureCountSnapshot) {
+    public long createNotificationAttempt(
+            NotificationChannel channel, String recipient, String payload, int failureCountSnapshot) {
         final Timestamp now = new Timestamp(System.currentTimeMillis());
 
         GeneratedKeyHolder generatedKey = new GeneratedKeyHolder();
@@ -58,7 +62,7 @@ public class NotificationRepository {
                             + "values (?, ?, ?, ?, ?, ?, ?, ?)",
                     new String[]{"id"});
 
-            statement.setString(1, type);
+            statement.setString(1, channel.name());
             statement.setString(2, recipient);
             statement.setString(3, payload);
             statement.setString(4, NotificationStatus.PENDING.name());

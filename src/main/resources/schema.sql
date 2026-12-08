@@ -20,7 +20,8 @@ create table notification_attempts
     updated_at             timestamp    not null
 );
 
-create index ix_notification_attempts_recipient on notification_attempts (recipient);
+create index ix_notification_attempts_recipient_channel_time
+    on notification_attempts (recipient, notification_type, created_at);
 create index ix_notification_attempts_status on notification_attempts (status);
 
 drop table if exists failure_counter;
