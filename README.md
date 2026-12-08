@@ -12,7 +12,13 @@ Install JDK 27. For terminal commands, set `JAVA_HOME` to the JDK installation d
 - **Windows** — Run `.\gradlew.bat bootRun` from the repository root.
 - **macOS or Linux** — Run `sh ./gradlew bootRun` from the repository root.
 
-Open [notification history](http://localhost:8080/api/legacy/notifications/history) to verify startup. A fresh instance returns `[]`. H2 starts automatically in memory, and notification history resets when the process restarts.
+Open [notification history](http://localhost:8080/api/notifications/history) to verify startup. A fresh instance returns `[]`. H2 starts automatically in memory, and notification history resets when the process restarts.
+
+To send a notification, POST JSON to `/api/notifications/send` with `type`, `recipient`, and `payload`.
+
+```json
+{"type": "EMAIL", "recipient": "buyer@example.com", "payload": "hello"}
+```
 
 ### Test and package
 
@@ -29,6 +35,10 @@ The README records why we made each decision. Commit messages trace the changes 
 - **Keep the starter project's in-memory H2 database.** Changing database engines was outside the scope of the refactor. H2 already lets reviewers start the app and run integration tests without provisioning a database service.
 - **Capture legacy behavior through HTTP integration tests before refactoring.** The order of the dispatch checks affects whether a failed request leaves a record, and small changes to the queries can alter history or rate limiting. Calling the endpoints with real H2 persistence gives us a baseline for both the responses and the stored outcomes as we reorganize the code.
 - **Give the notification table and columns descriptive names.** Abbreviations hid what the queries counted and what a row represented. `notification_attempts` describes what each row represents, including successful sends and attempts recorded as failed, unsupported, or rejected by the circuit breaker. Names such as `recipient`, `consecutive_failure_count`, and `created_at` make the dispatch and rate-limit queries readable where they are used.
+- **Use Lombok for repetitive Java declarations.** The compiler generates the notification DTO accessors and the controller constructor so the source focuses on the data and request handling. Gradle uses Lombok at compile time, so the executable app needs no Lombok dependency.
+- **Use `recipient` in the notification API.** The name describes who or what receives the notification, whether the value is an email address, a phone number, or a push token. Using the same term in requests, responses, and the database makes the dispatch flow easier to follow.
+- **Use `/api/notifications` as the API base path.** The app exposes a single notification API, so clients can find all three operations under one feature name. The routes are `POST /api/notifications/send`, `GET /api/notifications/history`, and `GET /api/notifications/latest`.
+- **Remove the `Legacy` prefix from notification classes and files.** Names such as `NotificationController`, `NotificationEngine`, `NotificationRequest`, and `NotificationResponse` describe each type's role in the current implementation. The integration test follows the same naming convention.
 
 ## Objective
 

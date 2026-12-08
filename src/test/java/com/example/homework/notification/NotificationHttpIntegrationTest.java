@@ -21,15 +21,16 @@ import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.annotation.DirtiesContext;
 import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
 @SpringBootTest(
     webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
     properties = "spring.datasource.url=jdbc:h2:mem:notification_http_test;MODE=PostgreSQL")
 @DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_EACH_TEST_METHOD)
-class LegacyNotificationHttpIntegrationTest {
+class NotificationHttpIntegrationTest {
 
-  private static final String BASE_PATH = "/api/legacy/notifications";
+  private static final String BASE_PATH = "/api/notifications";
   private static final String RECIPIENT = "buyer@example.com";
   private static final String PAYLOAD = "hello";
   private static final String STATUS_SENT = "S";
@@ -55,7 +56,7 @@ class LegacyNotificationHttpIntegrationTest {
 
     assertThat(response.statusCode()).isEqualTo(HttpStatus.INTERNAL_SERVER_ERROR.value());
 
-    List<LegacyNotificationResponse> records = history();
+    List<NotificationResponse> records = history();
 
     assertThat(records).singleElement().satisfies(saved -> {
       assertThat(saved.getType()).isEmpty();
@@ -66,12 +67,12 @@ class LegacyNotificationHttpIntegrationTest {
   @ParameterizedTest
   @NullAndEmptySource
   @ValueSource(strings = {"   "})
-  void missingTargetIsRejectedBeforeOpeningDispatch(String target) throws Exception {
-    HttpResponse<String> response = send("EMAIL", target, PAYLOAD);
+  void missingRecipientIsRejectedBeforeOpeningDispatch(String recipient) throws Exception {
+    HttpResponse<String> response = send("EMAIL", recipient, PAYLOAD);
 
     assertThat(response.statusCode()).isEqualTo(HttpStatus.INTERNAL_SERVER_ERROR.value());
 
-    List<LegacyNotificationResponse> records = history();
+    List<NotificationResponse> records = history();
     assertThat(records).isEmpty();
   }
 
@@ -82,10 +83,10 @@ class LegacyNotificationHttpIntegrationTest {
 
     assertThat(response.statusCode()).isEqualTo(HttpStatus.OK.value());
 
-    LegacyNotificationResponse sent = jsonMapper.readValue(response.body(), LegacyNotificationResponse.class);
+    NotificationResponse sent = jsonMapper.readValue(response.body(), NotificationResponse.class);
     assertThat(sent.getPayload()).isEmpty();
 
-    List<LegacyNotificationResponse> records = history();
+    List<NotificationResponse> records = history();
 
     assertThat(records).singleElement().satisfies(saved -> {
       assertThat(saved.getId()).isEqualTo(sent.getId());
@@ -95,17 +96,17 @@ class LegacyNotificationHttpIntegrationTest {
   }
 
   @Test
-  void targetContainingBlockedIsRejectedBeforeOpeningDispatch() throws Exception {
+  void recipientContainingBlockedIsRejectedBeforeOpeningDispatch() throws Exception {
     HttpResponse<String> response = send("EMAIL", "test-BLOCKED-user@example.com", PAYLOAD);
 
     assertThat(response.statusCode()).isEqualTo(HttpStatus.INTERNAL_SERVER_ERROR.value());
 
-    List<LegacyNotificationResponse> records = history();
+    List<NotificationResponse> records = history();
     assertThat(records).isEmpty();
   }
 
   @Test
-  void fourthRecentAttemptIsRateLimitedOnlyForTheSameTarget() throws Exception {
+  void fourthRecentAttemptIsRateLimitedOnlyForTheSameRecipient() throws Exception {
     for (int attempt = 0; attempt < 3; attempt++) {
       HttpResponse<String> response = send("EMAIL", RECIPIENT, PAYLOAD);
       assertThat(response.statusCode()).isEqualTo(HttpStatus.OK.value());
@@ -114,16 +115,16 @@ class LegacyNotificationHttpIntegrationTest {
     HttpResponse<String> rejectedResponse = send("SMS", RECIPIENT, PAYLOAD);
     assertThat(rejectedResponse.statusCode()).isEqualTo(HttpStatus.INTERNAL_SERVER_ERROR.value());
 
-    List<LegacyNotificationResponse> records = history();
+    List<NotificationResponse> records = history();
     assertThat(records).hasSize(3).allSatisfy(saved -> {
-      assertThat(saved.getTarget()).isEqualTo(RECIPIENT);
+      assertThat(saved.getRecipient()).isEqualTo(RECIPIENT);
       assertThat(saved.getStatus()).isEqualTo(STATUS_SENT);
     });
 
     HttpResponse<String> allowed = send("PUSH", "another@example.com", PAYLOAD);
     assertThat(allowed.statusCode()).isEqualTo(HttpStatus.OK.value());
 
-    LegacyNotificationResponse sent = jsonMapper.readValue(allowed.body(), LegacyNotificationResponse.class);
+    NotificationResponse sent = jsonMapper.readValue(allowed.body(), NotificationResponse.class);
     assertThat(sent.getStatus()).isEqualTo(STATUS_SENT);
     assertThat(sent.getDispatchCount()).isEqualTo(4);
   }
@@ -138,7 +139,7 @@ class LegacyNotificationHttpIntegrationTest {
     HttpResponse<String> rejectedResponse = send("EMAIL", RECIPIENT, PAYLOAD);
     assertThat(rejectedResponse.statusCode()).isEqualTo(HttpStatus.INTERNAL_SERVER_ERROR.value());
 
-    List<LegacyNotificationResponse> recordsBeforeRetry = history();
+    List<NotificationResponse> recordsBeforeRetry = history();
     long oldestAttemptId = recordsBeforeRetry.getLast().getId();
     int updatedRows = jdbcTemplate.update(
         "update notification_attempts set created_at = dateadd('minute', -2, current_timestamp) where id = ?",
@@ -148,11 +149,11 @@ class LegacyNotificationHttpIntegrationTest {
     HttpResponse<String> retry = send("EMAIL", RECIPIENT, PAYLOAD);
 
     assertThat(retry.statusCode()).isEqualTo(HttpStatus.OK.value());
-    LegacyNotificationResponse sent = jsonMapper.readValue(retry.body(), LegacyNotificationResponse.class);
+    NotificationResponse sent = jsonMapper.readValue(retry.body(), NotificationResponse.class);
     assertThat(sent.getStatus()).isEqualTo(STATUS_SENT);
-    List<LegacyNotificationResponse> records = history();
+    List<NotificationResponse> records = history();
     assertThat(records).hasSize(4)
-        .extracting(LegacyNotificationResponse::getId)
+        .extracting(NotificationResponse::getId)
         .contains(sent.getId(), oldestAttemptId);
   }
 
@@ -163,21 +164,21 @@ class LegacyNotificationHttpIntegrationTest {
       assertThat(failedResponse.statusCode()).isEqualTo(HttpStatus.INTERNAL_SERVER_ERROR.value());
     }
 
-    List<LegacyNotificationResponse> recordsBeforeSuccess = history();
-    LegacyNotificationResponse lastFailure = recordsBeforeSuccess.getFirst();
+    List<NotificationResponse> recordsBeforeSuccess = history();
+    NotificationResponse lastFailure = recordsBeforeSuccess.getFirst();
     assertThat(lastFailure.getFailureCount()).isEqualTo(2);
 
     HttpResponse<String> response = send("SMS", RECIPIENT, PAYLOAD);
     assertThat(response.statusCode()).isEqualTo(HttpStatus.OK.value());
-    LegacyNotificationResponse sent = jsonMapper.readValue(response.body(), LegacyNotificationResponse.class);
+    NotificationResponse sent = jsonMapper.readValue(response.body(), NotificationResponse.class);
     assertThat(sent.getStatus()).isEqualTo(STATUS_SENT);
     assertThat(sent.getFailureCount()).isZero();
 
     HttpResponse<String> failedResponse = send("EMAIL", "error-user@example.com", "boom");
     assertThat(failedResponse.statusCode()).isEqualTo(HttpStatus.INTERNAL_SERVER_ERROR.value());
 
-    List<LegacyNotificationResponse> recordsAfterFailure = history();
-    LegacyNotificationResponse latest = recordsAfterFailure.getFirst();
+    List<NotificationResponse> recordsAfterFailure = history();
+    NotificationResponse latest = recordsAfterFailure.getFirst();
     assertThat(latest.getStatus()).isEqualTo(STATUS_FAILED);
     assertThat(latest.getMessage()).isEqualTo("SMTP Timeout");
     assertThat(latest.getFailureCount()).isEqualTo(1);
@@ -193,18 +194,18 @@ class LegacyNotificationHttpIntegrationTest {
     HttpResponse<String> rejectedResponse = send("SMS", RECIPIENT, PAYLOAD);
     assertThat(rejectedResponse.statusCode()).isEqualTo(HttpStatus.INTERNAL_SERVER_ERROR.value());
 
-    List<LegacyNotificationResponse> records = history();
-    assertThat(records).extracting(LegacyNotificationResponse::getStatus)
+    List<NotificationResponse> records = history();
+    assertThat(records).extracting(NotificationResponse::getStatus)
         .containsExactly(STATUS_REJECTED, STATUS_FAILED, STATUS_FAILED, STATUS_FAILED);
 
-    LegacyNotificationResponse rejected = records.getFirst();
-    assertThat(rejected.getTarget()).isEqualTo(RECIPIENT);
+    NotificationResponse rejected = records.getFirst();
+    assertThat(rejected.getRecipient()).isEqualTo(RECIPIENT);
     assertThat(rejected.getFailureCount()).isEqualTo(3);
     assertThat(rejected.getDispatchCount()).isEqualTo(4);
     assertThat(rejected.getMessage()).isEqualTo("Circuit breaker OPEN via database state.");
 
-    List<LegacyNotificationResponse> failedAttempts = records.subList(1, records.size());
-    assertThat(failedAttempts).extracting(LegacyNotificationResponse::getMessage)
+    List<NotificationResponse> failedAttempts = records.subList(1, records.size());
+    assertThat(failedAttempts).extracting(NotificationResponse::getMessage)
         .containsOnly("SMTP Timeout");
   }
 
@@ -214,16 +215,20 @@ class LegacyNotificationHttpIntegrationTest {
     HttpResponse<String> response = send(type, RECIPIENT, PAYLOAD);
 
     assertThat(response.statusCode()).isEqualTo(HttpStatus.OK.value());
-    LegacyNotificationResponse sent = jsonMapper.readValue(response.body(), LegacyNotificationResponse.class);
+    NotificationResponse sent = jsonMapper.readValue(response.body(), NotificationResponse.class);
+    JsonNode body = jsonMapper.readTree(response.body());
+    assertThat(body.has("recipient")).isTrue();
+    assertThat(body.has("target")).isFalse();
+    assertThat(sent.getRecipient()).isEqualTo(RECIPIENT);
     assertThat(sent.getId()).isPositive();
     assertThat(sent.getStatus()).isEqualTo(STATUS_SENT);
     assertThat(sent.getDispatchCount()).isEqualTo(1);
     assertThat(sent.getFailureCount()).isZero();
-    List<LegacyNotificationResponse> records = history();
+    List<NotificationResponse> records = history();
     assertThat(records).singleElement().satisfies(saved -> {
       assertThat(saved.getId()).isEqualTo(sent.getId());
       assertThat(saved.getType()).isEqualTo(type);
-      assertThat(saved.getTarget()).isEqualTo(RECIPIENT);
+      assertThat(saved.getRecipient()).isEqualTo(RECIPIENT);
       assertThat(saved.getPayload()).isEqualTo(PAYLOAD);
       assertThat(saved.getStatus()).isEqualTo(STATUS_SENT);
     });
@@ -231,7 +236,7 @@ class LegacyNotificationHttpIntegrationTest {
 
   @Test
   void historyReturnsAnEmptyArrayBeforeAnyDispatch() throws Exception {
-    List<LegacyNotificationResponse> records = history();
+    List<NotificationResponse> records = history();
     assertThat(records).isEmpty();
   }
 
@@ -241,14 +246,14 @@ class LegacyNotificationHttpIntegrationTest {
     for (int attempt = 1; attempt <= 21; attempt++) {
       HttpResponse<String> response = send("EMAIL", "buyer-" + attempt + "@example.com", PAYLOAD);
       assertThat(response.statusCode()).isEqualTo(HttpStatus.OK.value());
-      LegacyNotificationResponse sent = jsonMapper.readValue(response.body(), LegacyNotificationResponse.class);
+      NotificationResponse sent = jsonMapper.readValue(response.body(), NotificationResponse.class);
       sentIds.add(sent.getId());
     }
 
     List<Long> expectedIds = sentIds.subList(1, sentIds.size()).reversed();
-    List<LegacyNotificationResponse> records = history();
+    List<NotificationResponse> records = history();
 
-    assertThat(records).extracting(LegacyNotificationResponse::getId)
+    assertThat(records).extracting(NotificationResponse::getId)
         .containsExactlyElementsOf(expectedIds);
   }
 
@@ -271,13 +276,13 @@ class LegacyNotificationHttpIntegrationTest {
     HttpResponse<String> response = get("/latest");
 
     assertThat(response.statusCode()).isEqualTo(HttpStatus.OK.value());
-    LegacyNotificationResponse latest = jsonMapper.readValue(response.body(), LegacyNotificationResponse.class);
+    NotificationResponse latest = jsonMapper.readValue(response.body(), NotificationResponse.class);
     assertThat(latest.getType()).isEqualTo("FAX");
     assertThat(latest.getStatus()).isEqualTo(STATUS_UNSUPPORTED);
     assertThat(latest.getMessage()).isEqualTo("Unsupported type: FAX");
 
-    List<LegacyNotificationResponse> records = history();
-    LegacyNotificationResponse latestInHistory = records.getFirst();
+    List<NotificationResponse> records = history();
+    NotificationResponse latestInHistory = records.getFirst();
     assertThat(latest).usingRecursiveComparison().isEqualTo(latestInHistory);
   }
 
@@ -286,10 +291,10 @@ class LegacyNotificationHttpIntegrationTest {
     return CLIENT.send(request, HttpResponse.BodyHandlers.ofString());
   }
 
-  private HttpResponse<String> send(String type, String target, String payload) throws Exception {
+  private HttpResponse<String> send(String type, String recipient, String payload) throws Exception {
     String body = jsonMapper.createObjectNode()
         .put("type", type)
-        .put("target", target)
+        .put("recipient", recipient)
         .put("payload", payload)
         .toString();
     HttpRequest request = request("/send")
@@ -299,7 +304,7 @@ class LegacyNotificationHttpIntegrationTest {
     return CLIENT.send(request, HttpResponse.BodyHandlers.ofString());
   }
 
-  private List<LegacyNotificationResponse> history() throws Exception {
+  private List<NotificationResponse> history() throws Exception {
     HttpResponse<String> response = get("/history");
     assertThat(response.statusCode()).isEqualTo(HttpStatus.OK.value());
     return jsonMapper.readValue(response.body(), new TypeReference<>() {

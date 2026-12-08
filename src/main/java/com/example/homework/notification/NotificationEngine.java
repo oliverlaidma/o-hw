@@ -1,7 +1,5 @@
 package com.example.homework.notification;
 
-import java.sql.ResultSet;
-import java.sql.SQLException;
 import java.sql.Timestamp;
 import java.util.HashMap;
 import java.util.List;
@@ -13,14 +11,14 @@ import org.springframework.jdbc.core.RowMapper;
 import org.springframework.stereotype.Service;
 
 @Service
-public class LegacyNotificationEngine implements InitializingBean {
+public class NotificationEngine implements InitializingBean {
 
-  private static final Map<String, INotificationHandler> REGISTRY = new HashMap<String, INotificationHandler>();
+  private static final Map<String, INotificationHandler> REGISTRY = new HashMap<>();
 
-  private final LegacyDatabaseManager dbManager;
+  private final NotificationDatabaseManager dbManager;
 
-  public LegacyNotificationEngine(JdbcTemplate jdbcTemplate) {
-    this.dbManager = new LegacyDatabaseManager(jdbcTemplate);
+  public NotificationEngine(JdbcTemplate jdbcTemplate) {
+    this.dbManager = new NotificationDatabaseManager(jdbcTemplate);
   }
 
   @Override
@@ -31,22 +29,22 @@ public class LegacyNotificationEngine implements InitializingBean {
     REGISTRY.put("PUSH", new PushHandler());
   }
 
-  public synchronized LegacyNotificationResponse processNotification(String type, String target, String payload)
+  public synchronized NotificationResponse processNotification(String type, String recipient, String payload)
       throws Exception {
 
     String safeType = type != null ? type.trim().toUpperCase() : "";
-    String safeTarget = target != null ? target.trim() : null;
+    String safeRecipient = recipient != null ? recipient.trim() : null;
     String safePayload = payload != null ? payload : "";
 
-    if (safeTarget == null || safeTarget.length() == 0) {
-      throw new IllegalArgumentException("Target is mandatory.");
+    if (safeRecipient == null || safeRecipient.isEmpty()) {
+      throw new IllegalArgumentException("Recipient is mandatory.");
     }
 
-    if (dbManager.isUserBlacklistedOrRateLimited(safeTarget)) {
+    if (dbManager.isUserBlacklistedOrRateLimited(safeRecipient)) {
       throw new RuntimeException("Business Rule Violation: User is blacklisted or rate-limited by DB policy.");
     }
 
-    long id = dbManager.openDispatch(safeType, safeTarget, safePayload);
+    long id = dbManager.openDispatch(safeType, safeRecipient, safePayload);
 
     if (dbManager.getFailureCountFromDatabase() >= 3) {
       dbManager.markAsSkipped(id, "Circuit breaker OPEN via database state.");
@@ -61,52 +59,49 @@ public class LegacyNotificationEngine implements InitializingBean {
     }
 
     try {
-      handler.execute(safeTarget, safePayload);
+      handler.execute(safeRecipient, safePayload);
       dbManager.resetDatabaseFailures(id);
       return dbManager.getDispatchById(id);
     } catch (Exception e) {
-      dbManager.recordDatabaseFailure(id, safeTarget, e.getMessage());
+      dbManager.recordDatabaseFailure(id, safeRecipient, e.getMessage());
       throw e;
     }
   }
 
-  public List<LegacyNotificationResponse> getHistory() {
+  public List<NotificationResponse> getHistory() {
     return dbManager.getHistory();
   }
 
-  public LegacyNotificationResponse getLatestState() {
+  public NotificationResponse getLatestState() {
     return dbManager.getLatestState();
   }
 
-  public static class LegacyDatabaseManager {
+  public static class NotificationDatabaseManager {
 
     private final JdbcTemplate jdbcTemplate;
-    private final RowMapper<LegacyNotificationResponse> rowMapper = new RowMapper<LegacyNotificationResponse>() {
-      @Override
-      public LegacyNotificationResponse mapRow(java.sql.ResultSet rs, int rowNum) throws java.sql.SQLException {
-        LegacyNotificationResponse response = new LegacyNotificationResponse();
-        response.setId(rs.getLong("id"));
-        response.setType(rs.getString("notification_type"));
-        response.setTarget(rs.getString("recipient"));
-        response.setPayload(rs.getString("payload"));
-        response.setStatus(rs.getString("status"));
-        response.setFailureCount(rs.getInt("consecutive_failure_count"));
-        response.setDispatchCount(rs.getInt("dispatch_count"));
-        response.setBlocked("Y".equals(rs.getString("blocked")) ? "Y" : "N");
-        response.setMessage(rs.getString("status_message"));
+    private final RowMapper<NotificationResponse> rowMapper = (rs, _) -> {
+      NotificationResponse response = new NotificationResponse();
+      response.setId(rs.getLong("id"));
+      response.setType(rs.getString("notification_type"));
+      response.setRecipient(rs.getString("recipient"));
+      response.setPayload(rs.getString("payload"));
+      response.setStatus(rs.getString("status"));
+      response.setFailureCount(rs.getInt("consecutive_failure_count"));
+      response.setDispatchCount(rs.getInt("dispatch_count"));
+      response.setBlocked("Y".equals(rs.getString("blocked")) ? "Y" : "N");
+      response.setMessage(rs.getString("status_message"));
 
-        response.setCreatedAt(rs.getTimestamp("created_at"));
-        response.setUpdatedAt(rs.getTimestamp("updated_at"));
-        return response;
-      }
+      response.setCreatedAt(rs.getTimestamp("created_at"));
+      response.setUpdatedAt(rs.getTimestamp("updated_at"));
+      return response;
     };
 
-    public LegacyDatabaseManager(JdbcTemplate jdbcTemplate) {
+    public NotificationDatabaseManager(JdbcTemplate jdbcTemplate) {
       this.jdbcTemplate = jdbcTemplate;
     }
 
-    public boolean isUserBlacklistedOrRateLimited(String target) {
-      if (target != null && target.toLowerCase().contains("blocked")) {
+    public boolean isUserBlacklistedOrRateLimited(String recipient) {
+      if (recipient != null && recipient.toLowerCase().contains("blocked")) {
         return true;
       }
 
@@ -116,29 +111,29 @@ public class LegacyNotificationEngine implements InitializingBean {
               + "where recipient = ? "
               + "  and created_at >= dateadd('minute', -1, current_timestamp)",
           Integer.class,
-          target);
+          recipient);
 
-      return recentCount != null && recentCount.intValue() >= 3;
+      return recentCount != null && recentCount >= 3;
     }
 
-    public long openDispatch(final String type, final String target, final String payload) {
+    public long openDispatch(final String type, final String recipient, final String payload) {
       final long id = getNextId();
       final int nextDispatchCount = getTotalDispatches() + 1;
       final int currentFailureCount = getFailureCountFromDatabase();
-      final String blocked = (target != null && target.toLowerCase().contains("blocked")) ? "Y" : "N";
+      final String blocked = (recipient != null && recipient.toLowerCase().contains("blocked")) ? "Y" : "N";
       final Timestamp now = new Timestamp(System.currentTimeMillis());
 
       jdbcTemplate.update(
           "insert into notification_attempts(id, notification_type, recipient, payload, status, consecutive_failure_count, "
               + "dispatch_count, blocked, status_message, created_at, updated_at) "
               + "values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-          Long.valueOf(id),
+              id,
           type,
-          target,
+          recipient,
           payload,
           "N",
-          Integer.valueOf(currentFailureCount),
-          Integer.valueOf(nextDispatchCount),
+              currentFailureCount,
+              nextDispatchCount,
           blocked,
           "START",
           now,
@@ -151,55 +146,39 @@ public class LegacyNotificationEngine implements InitializingBean {
       Long maxId = jdbcTemplate.queryForObject(
           "select coalesce(max(id), 0) from notification_attempts",
           Long.class);
-      return (maxId == null ? 0L : maxId.longValue()) + 1L;
+      return (maxId == null ? 0L : maxId) + 1L;
     }
 
     public int getFailureCountFromDatabase() {
       List<Integer> results = jdbcTemplate.query(
           "select consecutive_failure_count from notification_attempts order by id desc limit 1",
-          new RowMapper<Integer>() {
-            @Override
-            public Integer mapRow(ResultSet resultSet, int rowNum) throws SQLException {
-              return Integer.valueOf(resultSet.getInt(1));
-            }
-          });
+              (resultSet, _) -> resultSet.getInt(1));
       if (results.isEmpty()) {
         return 0;
       }
-      return results.get(0).intValue();
+      return results.getFirst();
     }
 
-    public void recordDatabaseFailure(String target, String error) {
-      recordDatabaseFailure(findLatestId(), target, error);
-    }
-
-    public void recordDatabaseFailure(long id, String target, String error) {
+    public void recordDatabaseFailure(long id, String recipient, String error) {
       int nextFailureCount = getFailureCountFromDatabase() + 1;
       jdbcTemplate.update(
           "update notification_attempts set status = ?, consecutive_failure_count = ?, status_message = ?, updated_at = ? where id = ?",
           "E",
-          Integer.valueOf(nextFailureCount),
+              nextFailureCount,
           shorten(error),
           new Timestamp(System.currentTimeMillis()),
-          Long.valueOf(id));
-      System.out.println("[DB AUDIT] Inserted failure record for " + target + ": " + error);
-    }
-
-    public void resetDatabaseFailures() {
-      long id = findLatestId();
-      if (id > 0L) {
-        resetDatabaseFailures(id);
-      }
+              id);
+      System.out.println("[DB AUDIT] Inserted failure record for " + recipient + ": " + error);
     }
 
     public void resetDatabaseFailures(long id) {
       jdbcTemplate.update(
           "update notification_attempts set status = ?, consecutive_failure_count = ?, status_message = ?, updated_at = ? where id = ?",
           "S",
-          Integer.valueOf(0),
+              0,
           "SENT",
           new Timestamp(System.currentTimeMillis()),
-          Long.valueOf(id));
+              id);
     }
 
     public void recordUnsupportedType(long id, String type) {
@@ -208,7 +187,7 @@ public class LegacyNotificationEngine implements InitializingBean {
           "U",
           shorten("Unsupported type: " + type),
           new Timestamp(System.currentTimeMillis()),
-          Long.valueOf(id));
+              id);
     }
 
     public void markAsSkipped(long id, String message) {
@@ -217,7 +196,7 @@ public class LegacyNotificationEngine implements InitializingBean {
           "R",
           shorten(message),
           new Timestamp(System.currentTimeMillis()),
-          Long.valueOf(id));
+              id);
     }
 
     public int getTotalDispatches() {
@@ -227,45 +206,30 @@ public class LegacyNotificationEngine implements InitializingBean {
       if (latestDispatchCount == null) {
         return 0;
       }
-      return latestDispatchCount.intValue();
+      return latestDispatchCount;
     }
 
-    public LegacyNotificationResponse getLatestState() {
-      List<LegacyNotificationResponse> items = jdbcTemplate.query(
+    public NotificationResponse getLatestState() {
+      List<NotificationResponse> items = jdbcTemplate.query(
           "select * from notification_attempts order by id desc limit 1",
           rowMapper);
       if (items.isEmpty()) {
         return null;
       }
-      return items.get(0);
+      return items.getFirst();
     }
 
-    public LegacyNotificationResponse getDispatchById(long id) {
+    public NotificationResponse getDispatchById(long id) {
       return jdbcTemplate.queryForObject(
           "select * from notification_attempts where id = ?",
           rowMapper,
-          Long.valueOf(id));
+              id);
     }
 
-    public List<LegacyNotificationResponse> getHistory() {
+    public List<NotificationResponse> getHistory() {
       return jdbcTemplate.query(
           "select * from notification_attempts order by id desc limit 20",
           rowMapper);
-    }
-
-    private long findLatestId() {
-      List<Long> ids = jdbcTemplate.query(
-          "select id from notification_attempts order by id desc limit 1",
-          new RowMapper<Long>() {
-            @Override
-            public Long mapRow(ResultSet resultSet, int rowNum) throws SQLException {
-              return Long.valueOf(resultSet.getLong(1));
-            }
-          });
-      if (ids.isEmpty()) {
-        return 0L;
-      }
-      return ids.get(0).longValue();
     }
 
     private String shorten(String value) {
@@ -280,30 +244,30 @@ public class LegacyNotificationEngine implements InitializingBean {
   }
 
   private interface INotificationHandler {
-    void execute(String target, String payload) throws Exception;
+    void execute(String recipient, String payload) throws Exception;
   }
 
   private static class EmailHandler implements INotificationHandler {
     @Override
-    public void execute(String target, String payload) throws Exception {
-      if (target != null && target.contains("error")) {
+    public void execute(String recipient, String payload) throws Exception {
+      if (recipient != null && recipient.contains("error")) {
         throw new RuntimeException("SMTP Timeout");
       }
-      System.out.println("[EMAIL] " + target + " -> " + payload);
+      System.out.println("[EMAIL] " + recipient + " -> " + payload);
     }
   }
 
   private static class SmsHandler implements INotificationHandler {
     @Override
-    public void execute(String target, String payload) {
-      System.out.println("[SMS] " + target + " -> " + payload);
+    public void execute(String recipient, String payload) {
+      System.out.println("[SMS] " + recipient + " -> " + payload);
     }
   }
 
   private static class PushHandler implements INotificationHandler {
     @Override
-    public void execute(String target, String payload) {
-      System.out.println("[PUSH] " + target + " -> " + payload);
+    public void execute(String recipient, String payload) {
+      System.out.println("[PUSH] " + recipient + " -> " + payload);
     }
   }
 }
