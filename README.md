@@ -20,6 +20,10 @@ To send a notification, POST JSON to `/api/notifications/send` with `type`, `rec
 {"type": "EMAIL", "recipient": "buyer@example.com", "payload": "hello"}
 ```
 
+The `EMAIL`, `SMS`, and `PUSH` handlers simulate delivery. A `SENT` result means the simulation succeeded.
+
+Each application instance processes `/send` requests one at a time. The lock covers the rate-limit check and attempt insert so concurrent requests in that instance cannot both claim the same remaining quota.
+
 ### Test and package
 
 - Run `.\gradlew.bat test` on Windows or `sh ./gradlew test` on macOS or Linux.
@@ -45,6 +49,8 @@ The README records why we made each decision. Commit messages trace the changes 
 - **Map dispatch errors to specific HTTP responses.** A missing or blank `recipient` or `type` returns `400`. A supplied but unsupported type returns `422`, so callers can tell a missing field from an unsupported value. An open circuit returns `503` because dispatch is skipped. The simulated SMTP timeout returns `504` after the email handler attempts dispatch. Unexpected storage errors still return `500`.
 - **Validate requests before recording attempts.** Missing required fields and unsupported types cannot reach a delivery handler. Reject them before recipient policy and circuit breaker checks to keep attempt history and rate-limit usage tied to valid requests. The circuit breaker count stays unchanged, and the `UNSUPPORTED_TYPE` attempt status is no longer needed.
 - **Count only handler failures toward the circuit breaker.** Keep the success transaction and result lookup outside the handler catch so database errors cannot advance the failure count or mark a delivered attempt as failed. If saving `SENT` fails, the transaction rolls back the counter reset and leaves the attempt `PENDING`.
+- **Keep recipient values and payloads out of dispatch logs.** Log the saved outcome, attempt ID, and channel through the application logger. These fields let us trace an attempt without copying contact details or message content into logs.
+- **Normalize notification types with `Locale.ROOT`.** API type names have the same spelling on every machine. Locale-independent case conversion keeps lowercase `email` valid when the JVM uses a Turkish locale.
 - **Declare handlers in an immutable registry.** The supported handlers are fixed, so declaring them together makes the supported types visible and removes the need to populate the map in a Spring startup hook.
 - **Generate attempt IDs in the database.** Concurrent inserts could calculate the same ID from `MAX(id) + 1`. An identity column lets H2 assign each key during the insert, and the repository returns that key so dispatch can update the same attempt.
 - **Use descriptive notification attempt statuses.** A `NotificationStatus` enum gives Java a defined set of outcomes, and storing and returning its names makes database rows and API responses readable without a lookup. The `status` field now uses `PENDING`, `SENT`, `FAILED`, and `SKIPPED`.

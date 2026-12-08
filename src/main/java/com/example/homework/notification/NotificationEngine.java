@@ -1,6 +1,7 @@
 package com.example.homework.notification;
 
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 
 import com.example.homework.failure.FailureCounterRepository;
@@ -12,11 +13,13 @@ import com.example.homework.notification.exception.RecipientBlockedException;
 import com.example.homework.notification.exception.RecipientRateLimitedException;
 import com.example.homework.notification.exception.UnsupportedNotificationTypeException;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionTemplate;
 
 @Service
 @RequiredArgsConstructor
+@Slf4j
 public class NotificationEngine {
 
     private static final int RECENT_ATTEMPT_LIMIT = 3;
@@ -33,7 +36,7 @@ public class NotificationEngine {
     public synchronized NotificationResponse processNotification(String type, String recipient, String payload)
             throws Exception {
 
-        String safeType = type != null ? type.trim().toUpperCase() : "";
+        String safeType = type != null ? type.trim().toUpperCase(Locale.ROOT) : "";
         String safeRecipient = recipient != null ? recipient.trim() : null;
         String safePayload = payload != null ? payload : "";
 
@@ -67,6 +70,7 @@ public class NotificationEngine {
         if (consecutiveFailureCount >= CIRCUIT_BREAKER_FAILURE_LIMIT) {
             CircuitBreakerOpenException exception = new CircuitBreakerOpenException();
             repository.markAsSkipped(id, exception.getMessage());
+            log.info("Notification attempt id={} channel={} outcome={}", id, safeType, NotificationStatus.SKIPPED);
             throw exception;
         }
 
@@ -75,8 +79,9 @@ public class NotificationEngine {
         } catch (Exception e) {
             transactionTemplate.executeWithoutResult(_ -> {
                 int failureCountSnapshot = failureCounterRepository.incrementConsecutiveFailureCount(counterName);
-                repository.markAsFailed(id, safeRecipient, e.getMessage(), failureCountSnapshot);
+                repository.markAsFailed(id, e.getMessage(), failureCountSnapshot);
             });
+            log.warn("Notification attempt id={} channel={} outcome={}", id, safeType, NotificationStatus.FAILED);
             throw e;
         }
 
@@ -84,6 +89,7 @@ public class NotificationEngine {
             failureCounterRepository.resetConsecutiveFailureCount(counterName);
             repository.markAsSent(id);
         });
+        log.info("Notification attempt id={} channel={} outcome={}", id, safeType, NotificationStatus.SENT);
         return repository.getDispatchById(id);
     }
 
@@ -105,21 +111,20 @@ public class NotificationEngine {
             if (recipient != null && recipient.contains("error")) {
                 throw new NotificationDeliveryTimeoutException();
             }
-            System.out.println("[EMAIL] " + recipient + " -> " + payload);
         }
     }
 
     private static class SmsHandler implements INotificationHandler {
         @Override
         public void execute(String recipient, String payload) {
-            System.out.println("[SMS] " + recipient + " -> " + payload);
+            // Simulate successful SMS delivery.
         }
     }
 
     private static class PushHandler implements INotificationHandler {
         @Override
         public void execute(String recipient, String payload) {
-            System.out.println("[PUSH] " + recipient + " -> " + payload);
+            // Simulate successful push delivery.
         }
     }
 }

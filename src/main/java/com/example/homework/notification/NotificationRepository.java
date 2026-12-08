@@ -78,9 +78,8 @@ public class NotificationRepository {
         return id;
     }
 
-    public void markAsFailed(long id, String recipient, String error, int failureCountSnapshot) {
+    public void markAsFailed(long id, String error, int failureCountSnapshot) {
         updateAttemptOutcome(id, NotificationStatus.FAILED, failureCountSnapshot, shorten(error));
-        System.out.println("[DB AUDIT] Inserted failure record for " + recipient + ": " + error);
     }
 
     public void markAsSent(long id) {

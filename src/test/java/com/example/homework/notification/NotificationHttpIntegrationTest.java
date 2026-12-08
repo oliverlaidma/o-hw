@@ -9,8 +9,11 @@ import java.net.http.HttpResponse;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.ResourceLock;
+import org.junit.jupiter.api.parallel.Resources;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.NullAndEmptySource;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -356,6 +359,29 @@ class NotificationHttpIntegrationTest {
             assertThat(saved.getPayload()).isEqualTo(PAYLOAD);
             assertThat(saved.getStatus()).isEqualTo(NotificationStatus.SENT);
         });
+    }
+
+    @Test
+    @ResourceLock(Resources.LOCALE)
+    void lowercaseEmailWorksWithATurkishDefaultLocale() throws Exception {
+        Locale previousLocale = Locale.getDefault();
+        Locale previousDisplayLocale = Locale.getDefault(Locale.Category.DISPLAY);
+        Locale previousFormatLocale = Locale.getDefault(Locale.Category.FORMAT);
+
+        try {
+            Locale.setDefault(Locale.forLanguageTag("tr-TR"));
+
+            HttpResponse<String> response = send("email", RECIPIENT, PAYLOAD);
+
+            assertThat(response.statusCode()).isEqualTo(HttpStatus.OK.value());
+            NotificationResponse sent = jsonMapper.readValue(response.body(), NotificationResponse.class);
+            assertThat(sent.getType()).isEqualTo("EMAIL");
+            assertThat(sent.getStatus()).isEqualTo(NotificationStatus.SENT);
+        } finally {
+            Locale.setDefault(previousLocale);
+            Locale.setDefault(Locale.Category.DISPLAY, previousDisplayLocale);
+            Locale.setDefault(Locale.Category.FORMAT, previousFormatLocale);
+        }
     }
 
     @Test
