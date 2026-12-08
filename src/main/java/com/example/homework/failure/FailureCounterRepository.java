@@ -2,18 +2,17 @@ package com.example.homework.failure;
 
 import java.util.Objects;
 
+import lombok.RequiredArgsConstructor;
+
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Repository;
 import org.springframework.transaction.annotation.Transactional;
 
 @Repository
+@RequiredArgsConstructor
 public class FailureCounterRepository {
 
   private final JdbcTemplate jdbcTemplate;
-
-  public FailureCounterRepository(JdbcTemplate jdbcTemplate) {
-    this.jdbcTemplate = jdbcTemplate;
-  }
 
   public int getConsecutiveFailureCount(String counterName) {
     Integer count = jdbcTemplate.queryForObject(

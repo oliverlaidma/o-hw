@@ -8,11 +8,14 @@ import com.example.homework.failure.FailureCounterRepository;
 import com.example.homework.notification.exception.RecipientBlockedException;
 import com.example.homework.notification.exception.RecipientRateLimitedException;
 
+import lombok.RequiredArgsConstructor;
+
 import org.springframework.beans.factory.InitializingBean;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionTemplate;
 
 @Service
+@RequiredArgsConstructor
 public class NotificationEngine implements InitializingBean {
 
   private static final int RECENT_ATTEMPT_LIMIT = 3;
@@ -23,15 +26,6 @@ public class NotificationEngine implements InitializingBean {
   private final NotificationRepository repository;
   private final FailureCounterRepository failureCounterRepository;
   private final TransactionTemplate transactionTemplate;
-
-  public NotificationEngine(
-      NotificationRepository repository,
-      FailureCounterRepository failureCounterRepository,
-      TransactionTemplate transactionTemplate) {
-    this.repository = repository;
-    this.failureCounterRepository = failureCounterRepository;
-    this.transactionTemplate = transactionTemplate;
-  }
 
   @Override
   public void afterPropertiesSet() {

@@ -3,11 +3,14 @@ package com.example.homework.notification;
 import java.sql.Timestamp;
 import java.util.List;
 
+import lombok.RequiredArgsConstructor;
+
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.RowMapper;
 import org.springframework.stereotype.Repository;
 
 @Repository
+@RequiredArgsConstructor
 public class NotificationRepository {
 
   private final JdbcTemplate jdbcTemplate;
@@ -27,10 +30,6 @@ public class NotificationRepository {
     response.setUpdatedAt(rs.getTimestamp("updated_at"));
     return response;
   };
-
-  public NotificationRepository(JdbcTemplate jdbcTemplate) {
-    this.jdbcTemplate = jdbcTemplate;
-  }
 
   public int countRecentAttempts(String recipient) {
     Integer recentCount = jdbcTemplate.queryForObject(
@@ -101,21 +100,20 @@ public class NotificationRepository {
   }
 
   public void recordUnsupportedType(long id, String type) {
-    jdbcTemplate.update(
-        "update notification_attempts set status = ?, status_message = ?, updated_at = ? where id = ?",
-        "U",
-        shorten("Unsupported type: " + type),
-        new Timestamp(System.currentTimeMillis()),
-            id);
+    updateAttemptStatus(id, "U", "Unsupported type: " + type);
   }
 
   public void markAsSkipped(long id, String message) {
+    updateAttemptStatus(id, "R", message);
+  }
+
+  private void updateAttemptStatus(long id, String status, String message) {
     jdbcTemplate.update(
         "update notification_attempts set status = ?, status_message = ?, updated_at = ? where id = ?",
-        "R",
+        status,
         shorten(message),
         new Timestamp(System.currentTimeMillis()),
-            id);
+        id);
   }
 
   public int getTotalDispatches() {
