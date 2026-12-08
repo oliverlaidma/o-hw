@@ -14,6 +14,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.TimeUnit;
+import java.util.stream.Stream;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceLock;
@@ -91,7 +92,7 @@ class NotificationHttpIntegrationTest {
         assertThat(rejected.statusCode()).isEqualTo(HttpStatus.BAD_REQUEST.value());
         assertThat(jsonMapper.readTree(rejected.body()).path("detail").asString())
                 .isEqualTo("Recipient must be at most 255 characters.");
-        String tooLongAfterNormalization = "x".repeat(253) + "@\u0130";
+        String tooLongAfterNormalization = "x".repeat(253) + "@İ";
         HttpResponse<String> rejectedAfterNormalization = send("EMAIL", tooLongAfterNormalization, PAYLOAD);
         assertThat(rejectedAfterNormalization.statusCode()).isEqualTo(HttpStatus.BAD_REQUEST.value());
         assertThat(history()).isEmpty();
@@ -220,7 +221,7 @@ class NotificationHttpIntegrationTest {
 
     @Test
     void concurrentRequestsAcrossChannelsCannotExceedTheSharedQuota() {
-        var requests = List.of("EMAIL", "SMS", "PUSH", "EMAIL", "SMS", "PUSH").stream()
+        var requests = Stream.of("EMAIL", "SMS", "PUSH", "EMAIL", "SMS", "PUSH")
                 .map(type -> CLIENT.sendAsync(sendRequest(type, RECIPIENT, PAYLOAD), HttpResponse.BodyHandlers.ofString()))
                 .toList();
 
@@ -232,8 +233,9 @@ class NotificationHttpIntegrationTest {
     @Test
     void otherChannelsCanFinishWhileAnEmailAttemptIsStillInProgress() throws Exception {
         var dataSource = jdbcTemplate.getDataSource();
+        assert dataSource != null;
         try (Connection connection = dataSource.getConnection();
-                PreparedStatement lock = connection.prepareStatement(
+             PreparedStatement lock = connection.prepareStatement(
                         "select counter_name from failure_counter where counter_name = ? for update")) {
             connection.setAutoCommit(false);
             lock.setString(1, EMAIL_COUNTER_NAME);

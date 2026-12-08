@@ -33,7 +33,7 @@ public class NotificationRepository {
     };
 
     public int countRecentAttempts(String recipient, int windowMinutes) {
-        return jdbcTemplate.queryForObject(
+        Integer recentCount = jdbcTemplate.queryForObject(
                 "select count(*) "
                         + "from notification_attempts "
                         + "where recipient = ? "
@@ -41,6 +41,10 @@ public class NotificationRepository {
                 Integer.class,
                 recipient,
                 -windowMinutes);
+        if (recentCount == null) {
+            throw new IllegalStateException("Recent attempt count query returned null");
+        }
+        return recentCount;
     }
 
     public long createNotificationAttempt(
