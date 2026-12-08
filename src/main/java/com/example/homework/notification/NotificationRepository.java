@@ -37,11 +37,9 @@ public class NotificationRepository {
                 "select count(*) "
                         + "from notification_attempts "
                         + "where recipient = ? "
-                        + "  and status <> ? "
                         + "  and created_at >= dateadd('minute', ?, current_timestamp)",
                 Integer.class,
                 recipient,
-                NotificationStatus.SKIPPED.name(),
                 -windowMinutes);
     }
 

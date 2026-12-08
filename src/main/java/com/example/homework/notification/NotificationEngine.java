@@ -8,7 +8,6 @@ import com.example.homework.failure.FailureCounterRepository;
 import com.example.homework.notification.exception.CircuitBreakerOpenException;
 import com.example.homework.notification.exception.MissingNotificationTypeException;
 import com.example.homework.notification.exception.MissingRecipientException;
-import com.example.homework.notification.exception.NotificationDeliveryTimeoutException;
 import com.example.homework.notification.exception.RecipientBlockedException;
 import com.example.homework.notification.exception.RecipientRateLimitedException;
 import com.example.homework.notification.exception.RecipientTooLongException;
@@ -30,10 +29,7 @@ public class NotificationEngine {
     private static final int MAX_RECIPIENT_LENGTH = 255;
 
     private final Object admissionLock = new Object();
-    private final Map<NotificationChannel, INotificationHandler> handlers = Map.of(
-            NotificationChannel.EMAIL, new EmailHandler(),
-            NotificationChannel.SMS, new SmsHandler(),
-            NotificationChannel.PUSH, new PushHandler());
+    private final Map<NotificationChannel, NotificationHandler> handlers = NotificationHandlers.create();
 
     private final NotificationRepository repository;
     private final RecipientBlacklistRepository recipientBlacklistRepository;
@@ -50,13 +46,13 @@ public class NotificationEngine {
             throw new MissingRecipientException();
         }
 
-        String recipientKey = normalizeRecipient(safeRecipient);
+        NotificationChannel channel = parseChannel(type);
+        String recipientKey = channel == NotificationChannel.EMAIL ? normalizeRecipient(safeRecipient) : safeRecipient;
         if (recipientKey.length() > MAX_RECIPIENT_LENGTH) {
             throw new RecipientTooLongException(MAX_RECIPIENT_LENGTH);
         }
 
-        NotificationChannel channel = parseChannel(type);
-        INotificationHandler handler = handlers.get(channel);
+        NotificationHandler handler = handlers.get(channel);
 
         // A channel's deliveries finish in order so its consecutive failure count stays consistent.
         synchronized (handler) {
@@ -88,7 +84,7 @@ public class NotificationEngine {
     }
 
     private NotificationResponse dispatch(
-            NotificationChannel channel, INotificationHandler handler, String recipient, String payload)
+            NotificationChannel channel, NotificationHandler handler, String recipient, String payload)
             throws Exception {
         if (recipientBlacklistRepository.isBlocked(recipient, channel.name())) {
             throw new RecipientBlockedException();
@@ -138,32 +134,5 @@ public class NotificationEngine {
 
     public NotificationResponse getLatestState() {
         return repository.getLatestState();
-    }
-
-    private interface INotificationHandler {
-        void execute(String recipient, String payload) throws Exception;
-    }
-
-    private static class EmailHandler implements INotificationHandler {
-        @Override
-        public void execute(String recipient, String payload) throws Exception {
-            if (recipient != null && recipient.contains("error")) {
-                throw new NotificationDeliveryTimeoutException();
-            }
-        }
-    }
-
-    private static class SmsHandler implements INotificationHandler {
-        @Override
-        public void execute(String recipient, String payload) {
-            // Simulate successful SMS delivery.
-        }
-    }
-
-    private static class PushHandler implements INotificationHandler {
-        @Override
-        public void execute(String recipient, String payload) {
-            // Simulate successful push delivery.
-        }
     }
 }

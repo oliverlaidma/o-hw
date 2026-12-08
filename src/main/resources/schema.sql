@@ -21,7 +21,6 @@ create table notification_attempts
 );
 
 create index ix_notification_attempts_recipient_time on notification_attempts (recipient, created_at);
-create index ix_notification_attempts_status on notification_attempts (status);
 
 drop table if exists failure_counter;
 

@@ -186,13 +186,26 @@ class NotificationHttpIntegrationTest {
                 assertThat(saved.getRecipient()).isEqualTo(LISTED_RECIPIENT));
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"SMS", "PUSH"})
+    void nonEmailRecipientsKeepTheirCaseForBlacklistAndHistory(String channel) throws Exception {
+        jdbcTemplate.update("insert into blocked_recipients (recipient, channel) values (?, ?)",
+                "push@deviceabc", channel);
+
+        String caseSensitiveRecipient = "push@DeviceABC";
+        assertThat(send(channel, caseSensitiveRecipient, PAYLOAD).statusCode()).isEqualTo(HttpStatus.OK.value());
+        assertThat(send(channel, "push@deviceabc", PAYLOAD).statusCode()).isEqualTo(HttpStatus.FORBIDDEN.value());
+        assertThat(history()).singleElement().satisfies(saved ->
+                assertThat(saved.getRecipient()).isEqualTo(caseSensitiveRecipient));
+    }
+
     @Test
     void quotaIsSharedAcrossChannelsAndEmailDomainCase() throws Exception {
         assertThat(send("EMAIL", "buyer@EXAMPLE.COM", PAYLOAD).statusCode()).isEqualTo(HttpStatus.OK.value());
         assertThat(send("SMS", RECIPIENT, PAYLOAD).statusCode()).isEqualTo(HttpStatus.OK.value());
-        assertThat(send("PUSH", "buyer@Example.com", PAYLOAD).statusCode()).isEqualTo(HttpStatus.OK.value());
+        assertThat(send("PUSH", RECIPIENT, PAYLOAD).statusCode()).isEqualTo(HttpStatus.OK.value());
 
-        HttpResponse<String> rejectedResponse = send("EMAIL", RECIPIENT, PAYLOAD);
+        HttpResponse<String> rejectedResponse = send("EMAIL", "buyer@Example.com", PAYLOAD);
         assertThat(rejectedResponse.statusCode()).isEqualTo(HttpStatus.TOO_MANY_REQUESTS.value());
         JsonNode problem = jsonMapper.readTree(rejectedResponse.body());
         assertThat(problem.path("detail").asString()).isEqualTo("Recipient is rate-limited.");
