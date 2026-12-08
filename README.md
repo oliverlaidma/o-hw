@@ -39,6 +39,8 @@ The README records why we made each decision. Commit messages trace the changes 
 - **Use `recipient` in the notification API.** The name describes who or what receives the notification, whether the value is an email address, a phone number, or a push token. Using the same term in requests, responses, and the database makes the dispatch flow easier to follow.
 - **Use `/api/notifications` as the API base path.** The app exposes a single notification API, so clients can find all three operations under one feature name. The routes are `POST /api/notifications/send`, `GET /api/notifications/history`, and `GET /api/notifications/latest`.
 - **Remove the `Legacy` prefix from notification classes and files.** Names such as `NotificationController`, `NotificationEngine`, `NotificationRequest`, and `NotificationResponse` describe each type's role in the current implementation. The integration test follows the same naming convention.
+- **Extract a JDBC notification repository.** The dispatch flow is easier to read when the queries and row mapping live together in `NotificationRepository`. Spring injects the repository into the engine so the dependency is explicit. The repository counts recent attempts, and the engine applies the rejection threshold so the rule is visible alongside the other dispatch checks. Blocked and rate-limited recipients have distinct exceptions so callers can tell which rule rejected the request.
+- **Return specific HTTP errors for recipient rejections.** A blocked recipient receives `403 Forbidden`, and a recipient over the rate limit receives `429 Too Many Requests`. The distinct responses let API clients identify a policy rejection and know when a later retry can help.
 
 ## Objective
 

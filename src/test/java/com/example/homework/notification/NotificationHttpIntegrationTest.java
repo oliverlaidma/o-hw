@@ -99,7 +99,9 @@ class NotificationHttpIntegrationTest {
   void recipientContainingBlockedIsRejectedBeforeOpeningDispatch() throws Exception {
     HttpResponse<String> response = send("EMAIL", "test-BLOCKED-user@example.com", PAYLOAD);
 
-    assertThat(response.statusCode()).isEqualTo(HttpStatus.INTERNAL_SERVER_ERROR.value());
+    assertThat(response.statusCode()).isEqualTo(HttpStatus.FORBIDDEN.value());
+    JsonNode problem = jsonMapper.readTree(response.body());
+    assertThat(problem.path("detail").asString()).isEqualTo("Recipient is blocked.");
 
     List<NotificationResponse> records = history();
     assertThat(records).isEmpty();
@@ -113,7 +115,9 @@ class NotificationHttpIntegrationTest {
     }
 
     HttpResponse<String> rejectedResponse = send("SMS", RECIPIENT, PAYLOAD);
-    assertThat(rejectedResponse.statusCode()).isEqualTo(HttpStatus.INTERNAL_SERVER_ERROR.value());
+    assertThat(rejectedResponse.statusCode()).isEqualTo(HttpStatus.TOO_MANY_REQUESTS.value());
+    JsonNode problem = jsonMapper.readTree(rejectedResponse.body());
+    assertThat(problem.path("detail").asString()).isEqualTo("Recipient is rate-limited.");
 
     List<NotificationResponse> records = history();
     assertThat(records).hasSize(3).allSatisfy(saved -> {
@@ -137,7 +141,7 @@ class NotificationHttpIntegrationTest {
     }
 
     HttpResponse<String> rejectedResponse = send("EMAIL", RECIPIENT, PAYLOAD);
-    assertThat(rejectedResponse.statusCode()).isEqualTo(HttpStatus.INTERNAL_SERVER_ERROR.value());
+    assertThat(rejectedResponse.statusCode()).isEqualTo(HttpStatus.TOO_MANY_REQUESTS.value());
 
     List<NotificationResponse> recordsBeforeRetry = history();
     long oldestAttemptId = recordsBeforeRetry.getLast().getId();
