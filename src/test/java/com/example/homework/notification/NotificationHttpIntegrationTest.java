@@ -288,30 +288,38 @@ class NotificationHttpIntegrationTest {
         HttpResponse<String> invalidResponse = send("FAX", RECIPIENT, PAYLOAD);
         assertThat(invalidResponse.statusCode()).isEqualTo(HttpStatus.UNPROCESSABLE_CONTENT.value());
 
+        for (int skipped = 0; skipped < 3; skipped++) {
+            HttpResponse<String> rejectedResponse = send("EMAIL", RECIPIENT, PAYLOAD);
+            assertThat(rejectedResponse.statusCode()).isEqualTo(HttpStatus.SERVICE_UNAVAILABLE.value());
+            JsonNode problem = jsonMapper.readTree(rejectedResponse.body());
+            assertThat(problem.path("detail").asString()).isEqualTo("Circuit breaker is open.");
+        }
+
         HttpResponse<String> smsResponse = send("SMS", RECIPIENT, PAYLOAD);
         assertThat(smsResponse.statusCode()).isEqualTo(HttpStatus.OK.value());
         HttpResponse<String> pushResponse = send("PUSH", RECIPIENT, PAYLOAD);
         assertThat(pushResponse.statusCode()).isEqualTo(HttpStatus.OK.value());
 
-        HttpResponse<String> rejectedResponse = send("EMAIL", RECIPIENT, PAYLOAD);
-        assertThat(rejectedResponse.statusCode()).isEqualTo(HttpStatus.SERVICE_UNAVAILABLE.value());
-        JsonNode problem = jsonMapper.readTree(rejectedResponse.body());
-        assertThat(problem.path("detail").asString()).isEqualTo("Circuit breaker is open.");
+        HttpResponse<String> rateLimitedResponse = send("SMS", "error-user@example.com", PAYLOAD);
+        assertThat(rateLimitedResponse.statusCode()).isEqualTo(HttpStatus.TOO_MANY_REQUESTS.value());
 
         List<NotificationResponse> records = history();
         assertThat(records).extracting(NotificationResponse::getStatus)
                 .containsExactly(
-                        NotificationStatus.SKIPPED, NotificationStatus.SENT, NotificationStatus.SENT,
+                        NotificationStatus.SENT, NotificationStatus.SENT,
+                        NotificationStatus.SKIPPED, NotificationStatus.SKIPPED, NotificationStatus.SKIPPED,
                         NotificationStatus.FAILED, NotificationStatus.FAILED, NotificationStatus.FAILED);
         assertThat(records).extracting(NotificationResponse::getType)
-                .containsExactly("EMAIL", "PUSH", "SMS", "EMAIL", "EMAIL", "EMAIL");
+                .containsExactly("PUSH", "SMS", "EMAIL", "EMAIL", "EMAIL", "EMAIL", "EMAIL", "EMAIL");
 
-        NotificationResponse rejected = records.getFirst();
-        assertThat(rejected.getRecipient()).isEqualTo(RECIPIENT);
-        assertThat(rejected.getFailureCount()).isEqualTo(3);
-        assertThat(rejected.getMessage()).isEqualTo("Circuit breaker OPEN via database state.");
+        List<NotificationResponse> skippedAttempts = records.subList(2, 5);
+        assertThat(skippedAttempts).allSatisfy(skipped -> {
+            assertThat(skipped.getRecipient()).isEqualTo(RECIPIENT);
+            assertThat(skipped.getFailureCount()).isEqualTo(3);
+            assertThat(skipped.getMessage()).isEqualTo("Circuit breaker OPEN via database state.");
+        });
 
-        List<NotificationResponse> failedAttempts = records.subList(3, records.size());
+        List<NotificationResponse> failedAttempts = records.subList(5, records.size());
         assertThat(failedAttempts).extracting(NotificationResponse::getMessage)
                 .containsOnly("SMTP Timeout");
 

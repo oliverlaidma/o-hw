@@ -62,6 +62,8 @@ public class NotificationEngine {
         int consecutiveFailureCount = failureCounterRepository.getConsecutiveFailureCount(counterName);
         long id = repository.createNotificationAttempt(safeType, safeRecipient, safePayload, consecutiveFailureCount);
 
+        // Once open, the circuit stays open until the count is reset externally or the app restarts.
+        // Automatic recovery was outside the assignment requirements.
         if (consecutiveFailureCount >= CIRCUIT_BREAKER_FAILURE_LIMIT) {
             CircuitBreakerOpenException exception = new CircuitBreakerOpenException();
             repository.markAsSkipped(id, exception.getMessage());

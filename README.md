@@ -51,6 +51,8 @@ The README records why we made each decision. Commit messages trace the changes 
 - **Remove the blocked flag from attempt records.** The engine rejects blocked recipients before inserting an attempt, so the flag was always `N` on records created through the API. Removing it from the table and response keeps attempt history focused on saved outcomes.
 - **Read circuit breaker counts from their own table.** The `failure_counter` table stores live counts independently of attempt ID order. The shared `FailureCounterRepository` accepts a counter name so other features can use their own counters. The engine updates the counter and attempt outcome in the same transaction. Each attempt stores a `failure_count_snapshot` for its channel so history retains the count associated with that outcome.
 - **Scope the circuit breaker to each delivery channel.** EMAIL, SMS, and PUSH use separate named counters because their delivery failures are independent. An SMTP timeout advances only the EMAIL counter, so an open EMAIL circuit cannot block SMS or PUSH. A successful dispatch resets only its own channel's counter.
+- **Exclude skipped attempts from the recipient rate limit.** Attempts skipped by an open circuit stay in history. Since no handler ran, they do not consume the recipient's shared quota across channels. Delivery attempts still count when the handler fails.
+- **Keep open circuits latched.** The assignment requires repeated failures to trigger rejection, so we kept the existing recovery behavior. Once a channel opens, it skips further dispatch attempts until its counter is reset externally or the app restarts and recreates the in-memory H2 database.
 
 ## Objective
 
