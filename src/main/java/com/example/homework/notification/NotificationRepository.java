@@ -18,7 +18,7 @@ public class NotificationRepository {
     response.setRecipient(rs.getString("recipient"));
     response.setPayload(rs.getString("payload"));
     response.setStatus(rs.getString("status"));
-    response.setFailureCount(rs.getInt("consecutive_failure_count"));
+    response.setFailureCount(rs.getInt("failure_count_snapshot"));
     response.setDispatchCount(rs.getInt("dispatch_count"));
     response.setBlocked("Y".equals(rs.getString("blocked")) ? "Y" : "N");
     response.setMessage(rs.getString("status_message"));
@@ -44,15 +44,15 @@ public class NotificationRepository {
     return recentCount == null ? 0 : recentCount;
   }
 
-  public long openDispatch(final String type, final String recipient, final String payload) {
+  public long createNotificationAttempt(
+      String type, String recipient, String payload, int failureCountSnapshot) {
     final long id = getNextId();
     final int nextDispatchCount = getTotalDispatches() + 1;
-    final int currentFailureCount = getFailureCountFromDatabase();
     final String blocked = (recipient != null && recipient.toLowerCase().contains("blocked")) ? "Y" : "N";
     final Timestamp now = new Timestamp(System.currentTimeMillis());
 
     jdbcTemplate.update(
-        "insert into notification_attempts(id, notification_type, recipient, payload, status, consecutive_failure_count, "
+        "insert into notification_attempts(id, notification_type, recipient, payload, status, failure_count_snapshot, "
             + "dispatch_count, blocked, status_message, created_at, updated_at) "
             + "values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             id,
@@ -60,7 +60,7 @@ public class NotificationRepository {
         recipient,
         payload,
         "N",
-            currentFailureCount,
+        failureCountSnapshot,
             nextDispatchCount,
         blocked,
         "START",
@@ -77,36 +77,27 @@ public class NotificationRepository {
     return (maxId == null ? 0L : maxId) + 1L;
   }
 
-  public int getFailureCountFromDatabase() {
-    List<Integer> results = jdbcTemplate.query(
-        "select consecutive_failure_count from notification_attempts order by id desc limit 1",
-            (resultSet, _) -> resultSet.getInt(1));
-    if (results.isEmpty()) {
-      return 0;
-    }
-    return results.getFirst();
-  }
-
-  public void recordDatabaseFailure(long id, String recipient, String error) {
-    int nextFailureCount = getFailureCountFromDatabase() + 1;
-    jdbcTemplate.update(
-        "update notification_attempts set status = ?, consecutive_failure_count = ?, status_message = ?, updated_at = ? where id = ?",
-        "E",
-            nextFailureCount,
-        shorten(error),
-        new Timestamp(System.currentTimeMillis()),
-            id);
+  public void markAsFailed(long id, String recipient, String error, int failureCountSnapshot) {
+    updateAttemptOutcome(id, "E", failureCountSnapshot, shorten(error));
     System.out.println("[DB AUDIT] Inserted failure record for " + recipient + ": " + error);
   }
 
-  public void resetDatabaseFailures(long id) {
-    jdbcTemplate.update(
-        "update notification_attempts set status = ?, consecutive_failure_count = ?, status_message = ?, updated_at = ? where id = ?",
-        "S",
-            0,
-        "SENT",
+  public void markAsSent(long id) {
+    updateAttemptOutcome(id, "S", 0, "SENT");
+  }
+
+  private void updateAttemptOutcome(long id, String status, int failureCountSnapshot, String message) {
+    int updatedRows = jdbcTemplate.update(
+        "update notification_attempts set status = ?, failure_count_snapshot = ?, status_message = ?, "
+            + "updated_at = ? where id = ?",
+        status,
+        failureCountSnapshot,
+        message,
         new Timestamp(System.currentTimeMillis()),
-            id);
+        id);
+    if (updatedRows != 1) {
+      throw new IllegalStateException("Notification attempt " + id + " is missing");
+    }
   }
 
   public void recordUnsupportedType(long id, String type) {

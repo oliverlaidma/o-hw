@@ -7,7 +7,7 @@ create table notification_attempts (
     payload clob,
     -- N = new, S = sent, E = failed, U = unsupported, R = rejected.
     status varchar(1) not null,
-    consecutive_failure_count integer not null,
+    failure_count_snapshot integer not null,
     dispatch_count integer not null,
     blocked varchar(1) not null,
     status_message varchar(255),
@@ -17,3 +17,12 @@ create table notification_attempts (
 
 create index ix_notification_attempts_recipient on notification_attempts (recipient);
 create index ix_notification_attempts_status on notification_attempts (status);
+
+drop table if exists failure_counter;
+
+create table failure_counter (
+    counter_name varchar(64) primary key,
+    consecutive_failure_count integer not null check (consecutive_failure_count >= 0)
+);
+
+insert into failure_counter (counter_name, consecutive_failure_count) values ('NOTIFICATION', 0);

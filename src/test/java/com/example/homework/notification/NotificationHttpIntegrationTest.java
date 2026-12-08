@@ -33,6 +33,8 @@ class NotificationHttpIntegrationTest {
   private static final String BASE_PATH = "/api/notifications";
   private static final String RECIPIENT = "buyer@example.com";
   private static final String PAYLOAD = "hello";
+  private static final String NOTIFICATION_COUNTER_NAME = "NOTIFICATION";
+  private static final String STATUS_NEW = "N";
   private static final String STATUS_SENT = "S";
   private static final String STATUS_FAILED = "E";
   private static final String STATUS_UNSUPPORTED = "U";
@@ -171,12 +173,16 @@ class NotificationHttpIntegrationTest {
     List<NotificationResponse> recordsBeforeSuccess = history();
     NotificationResponse lastFailure = recordsBeforeSuccess.getFirst();
     assertThat(lastFailure.getFailureCount()).isEqualTo(2);
+    Integer liveCountBeforeSuccess = readFailureCount(NOTIFICATION_COUNTER_NAME);
+    assertThat(liveCountBeforeSuccess).isEqualTo(2);
 
     HttpResponse<String> response = send("SMS", RECIPIENT, PAYLOAD);
     assertThat(response.statusCode()).isEqualTo(HttpStatus.OK.value());
     NotificationResponse sent = jsonMapper.readValue(response.body(), NotificationResponse.class);
     assertThat(sent.getStatus()).isEqualTo(STATUS_SENT);
     assertThat(sent.getFailureCount()).isZero();
+    Integer liveCountAfterSuccess = readFailureCount(NOTIFICATION_COUNTER_NAME);
+    assertThat(liveCountAfterSuccess).isZero();
 
     HttpResponse<String> failedResponse = send("EMAIL", "error-user@example.com", "boom");
     assertThat(failedResponse.statusCode()).isEqualTo(HttpStatus.INTERNAL_SERVER_ERROR.value());
@@ -186,6 +192,66 @@ class NotificationHttpIntegrationTest {
     assertThat(latest.getStatus()).isEqualTo(STATUS_FAILED);
     assertThat(latest.getMessage()).isEqualTo("SMTP Timeout");
     assertThat(latest.getFailureCount()).isEqualTo(1);
+    Integer liveCountAfterFailure = readFailureCount(NOTIFICATION_COUNTER_NAME);
+    assertThat(liveCountAfterFailure).isEqualTo(1);
+  }
+
+  @Test
+  void attemptHistoryDoesNotControlWhetherTheCircuitBreakerOpens() throws Exception {
+    HttpResponse<String> failure = send("EMAIL", "error-user@example.com", PAYLOAD);
+    assertThat(failure.statusCode()).isEqualTo(HttpStatus.INTERNAL_SERVER_ERROR.value());
+
+    List<NotificationResponse> previousAttempts = history();
+    NotificationResponse previousFailure = previousAttempts.getFirst();
+    assertThat(previousFailure.getFailureCount()).isEqualTo(1);
+    int updatedRows = jdbcTemplate.update(
+        "update notification_attempts set failure_count_snapshot = 3 where id = ?",
+        previousFailure.getId());
+    assertThat(updatedRows).isEqualTo(1);
+
+    HttpResponse<String> response = send("SMS", RECIPIENT, PAYLOAD);
+
+    assertThat(response.statusCode()).isEqualTo(HttpStatus.OK.value());
+    NotificationResponse sent = jsonMapper.readValue(response.body(), NotificationResponse.class);
+    assertThat(sent.getStatus()).isEqualTo(STATUS_SENT);
+    assertThat(sent.getFailureCount()).isZero();
+  }
+
+  @Test
+  void notificationDeliveryUpdatesOnlyItsOwnFailureCounter() throws Exception {
+    String otherCounter = "OTHER";
+    int otherFailureCount = 3;
+    jdbcTemplate.update(
+        "insert into failure_counter (counter_name, consecutive_failure_count) values (?, ?)",
+        otherCounter,
+        otherFailureCount);
+
+    HttpResponse<String> failure = send("EMAIL", "error-user@example.com", PAYLOAD);
+    assertThat(failure.statusCode()).isEqualTo(HttpStatus.INTERNAL_SERVER_ERROR.value());
+
+    HttpResponse<String> success = send("SMS", RECIPIENT, PAYLOAD);
+    assertThat(success.statusCode()).isEqualTo(HttpStatus.OK.value());
+
+    Integer savedOtherFailureCount = readFailureCount(otherCounter);
+    assertThat(savedOtherFailureCount).isEqualTo(otherFailureCount);
+  }
+
+  @Test
+  void failureCounterRollsBackWhenAttemptOutcomeCannotBeSaved() throws Exception {
+    jdbcTemplate.execute(
+        "alter table notification_attempts add constraint reject_failed_attempt check (status <> 'E')");
+
+    HttpResponse<String> response = send("EMAIL", "error-user@example.com", PAYLOAD);
+
+    assertThat(response.statusCode()).isEqualTo(HttpStatus.INTERNAL_SERVER_ERROR.value());
+    Integer failureCount = readFailureCount(NOTIFICATION_COUNTER_NAME);
+    assertThat(failureCount).isZero();
+
+    List<NotificationResponse> records = history();
+    assertThat(records).singleElement().satisfies(saved -> {
+      assertThat(saved.getStatus()).isEqualTo(STATUS_NEW);
+      assertThat(saved.getFailureCount()).isZero();
+    });
   }
 
   @Test
@@ -313,6 +379,13 @@ class NotificationHttpIntegrationTest {
     assertThat(response.statusCode()).isEqualTo(HttpStatus.OK.value());
     return jsonMapper.readValue(response.body(), new TypeReference<>() {
     });
+  }
+
+  private Integer readFailureCount(String counterName) {
+    return jdbcTemplate.queryForObject(
+        "select consecutive_failure_count from failure_counter where counter_name = ?",
+        Integer.class,
+        counterName);
   }
 
   private HttpRequest.Builder request(String path) {

@@ -4,22 +4,33 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
+import com.example.homework.failure.FailureCounterRepository;
 import com.example.homework.notification.exception.RecipientBlockedException;
 import com.example.homework.notification.exception.RecipientRateLimitedException;
 
 import org.springframework.beans.factory.InitializingBean;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.support.TransactionTemplate;
 
 @Service
 public class NotificationEngine implements InitializingBean {
 
   private static final int RECENT_ATTEMPT_LIMIT = 3;
+  private static final int CIRCUIT_BREAKER_FAILURE_LIMIT = 3;
+  private static final String NOTIFICATION_COUNTER_NAME = "NOTIFICATION";
   private static final Map<String, INotificationHandler> REGISTRY = new HashMap<>();
 
   private final NotificationRepository repository;
+  private final FailureCounterRepository failureCounterRepository;
+  private final TransactionTemplate transactionTemplate;
 
-  public NotificationEngine(NotificationRepository repository) {
+  public NotificationEngine(
+      NotificationRepository repository,
+      FailureCounterRepository failureCounterRepository,
+      TransactionTemplate transactionTemplate) {
     this.repository = repository;
+    this.failureCounterRepository = failureCounterRepository;
+    this.transactionTemplate = transactionTemplate;
   }
 
   @Override
@@ -49,9 +60,10 @@ public class NotificationEngine implements InitializingBean {
       throw new RecipientRateLimitedException();
     }
 
-    long id = repository.openDispatch(safeType, safeRecipient, safePayload);
+    int consecutiveFailureCount = failureCounterRepository.getConsecutiveFailureCount(NOTIFICATION_COUNTER_NAME);
+    long id = repository.createNotificationAttempt(safeType, safeRecipient, safePayload, consecutiveFailureCount);
 
-    if (repository.getFailureCountFromDatabase() >= 3) {
+    if (consecutiveFailureCount >= CIRCUIT_BREAKER_FAILURE_LIMIT) {
       repository.markAsSkipped(id, "Circuit breaker OPEN via database state.");
       throw new RuntimeException("Circuit breaker OPEN via database state.");
     }
@@ -65,10 +77,16 @@ public class NotificationEngine implements InitializingBean {
 
     try {
       handler.execute(safeRecipient, safePayload);
-      repository.resetDatabaseFailures(id);
+      transactionTemplate.executeWithoutResult(_ -> {
+        failureCounterRepository.resetConsecutiveFailureCount(NOTIFICATION_COUNTER_NAME);
+        repository.markAsSent(id);
+      });
       return repository.getDispatchById(id);
     } catch (Exception e) {
-      repository.recordDatabaseFailure(id, safeRecipient, e.getMessage());
+      transactionTemplate.executeWithoutResult(_ -> {
+        int failureCountSnapshot = failureCounterRepository.incrementConsecutiveFailureCount(NOTIFICATION_COUNTER_NAME);
+        repository.markAsFailed(id, safeRecipient, e.getMessage(), failureCountSnapshot);
+      });
       throw e;
     }
   }
