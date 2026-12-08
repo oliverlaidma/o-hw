@@ -1,6 +1,8 @@
 create table if not exists blocked_recipients
 (
-    recipient varchar(255) primary key
+    recipient varchar(255) not null,
+    channel   varchar(32)  not null,
+    primary key (recipient, channel)
 );
 
 drop table if exists notification_attempts;

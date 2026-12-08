@@ -99,26 +99,48 @@ class NotificationHttpIntegrationTest {
         });
     }
 
-    @Test
-    void listedRecipientIsRejectedBeforeRecordingAnAttempt() throws Exception {
-        jdbcTemplate.update("insert into blocked_recipients (recipient) values (?)", LISTED_RECIPIENT);
+    @ParameterizedTest
+    @ValueSource(strings = {"EMAIL", "SMS", "PUSH"})
+    void listedRecipientIsRejectedBeforeRecordingAnAttempt(String channel) throws Exception {
+        jdbcTemplate.update(
+                "insert into blocked_recipients (recipient, channel) values (?, ?)", LISTED_RECIPIENT, channel);
 
-        for (String type : List.of("EMAIL", "SMS", "PUSH")) {
-            HttpResponse<String> response = send(type, " " + LISTED_RECIPIENT + " ", PAYLOAD);
+        HttpResponse<String> response = send(channel, " " + LISTED_RECIPIENT + " ", PAYLOAD);
 
-            assertThat(response.statusCode()).isEqualTo(HttpStatus.FORBIDDEN.value());
-            JsonNode problem = jsonMapper.readTree(response.body());
-            assertThat(problem.path("detail").asString()).isEqualTo("Recipient is blocked.");
-        }
+        assertThat(response.statusCode()).isEqualTo(HttpStatus.FORBIDDEN.value());
+        JsonNode problem = jsonMapper.readTree(response.body());
+        assertThat(problem.path("detail").asString()).isEqualTo("Recipient is blocked.");
 
         List<NotificationResponse> records = history();
         assertThat(records).isEmpty();
     }
 
+    @Test
+    void recipientCanBeBlockedOnMultipleChannelsWithoutBlockingOthers() throws Exception {
+        jdbcTemplate.update(
+                "insert into blocked_recipients (recipient, channel) values (?, 'EMAIL'), (?, 'PUSH')",
+                LISTED_RECIPIENT,
+                LISTED_RECIPIENT);
+
+        HttpResponse<String> email = send("EMAIL", LISTED_RECIPIENT, PAYLOAD);
+        assertThat(email.statusCode()).isEqualTo(HttpStatus.FORBIDDEN.value());
+        HttpResponse<String> push = send("PUSH", LISTED_RECIPIENT, PAYLOAD);
+        assertThat(push.statusCode()).isEqualTo(HttpStatus.FORBIDDEN.value());
+        HttpResponse<String> sms = send("SMS", LISTED_RECIPIENT, PAYLOAD);
+        assertThat(sms.statusCode()).isEqualTo(HttpStatus.OK.value());
+
+        List<NotificationResponse> records = history();
+        assertThat(records).singleElement().satisfies(saved -> {
+            assertThat(saved.getRecipient()).isEqualTo(LISTED_RECIPIENT);
+            assertThat(saved.getType()).isEqualTo("SMS");
+            assertThat(saved.getStatus()).isEqualTo(NotificationStatus.SENT);
+        });
+    }
+
     @ParameterizedTest
     @ValueSource(strings = {"unlisted@example.com", "LISTED@example.com", "blocked-user@example.com"})
     void recipientWithoutAnExactBlacklistMatchCanDispatch(String recipient) throws Exception {
-        jdbcTemplate.update("insert into blocked_recipients (recipient) values (?)", LISTED_RECIPIENT);
+        jdbcTemplate.update("insert into blocked_recipients (recipient, channel) values (?, 'EMAIL')", LISTED_RECIPIENT);
 
         HttpResponse<String> response = send("EMAIL", recipient, PAYLOAD);
 

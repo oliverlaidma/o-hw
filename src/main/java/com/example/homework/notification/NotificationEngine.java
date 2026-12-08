@@ -12,6 +12,7 @@ import com.example.homework.notification.exception.NotificationDeliveryTimeoutEx
 import com.example.homework.notification.exception.RecipientBlockedException;
 import com.example.homework.notification.exception.RecipientRateLimitedException;
 import com.example.homework.notification.exception.UnsupportedNotificationTypeException;
+import com.example.homework.recipient.RecipientBlacklistRepository;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
@@ -54,7 +55,7 @@ public class NotificationEngine {
             throw new UnsupportedNotificationTypeException(safeType);
         }
 
-        if (recipientBlacklistRepository.isBlocked(safeRecipient)) {
+        if (recipientBlacklistRepository.isBlocked(safeRecipient, safeType)) {
             throw new RecipientBlockedException();
         }
 
