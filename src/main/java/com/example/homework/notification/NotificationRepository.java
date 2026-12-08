@@ -32,21 +32,17 @@ public class NotificationRepository {
         return response;
     };
 
-    public int countRecentAttempts(String recipient, NotificationChannel channel) {
-        Integer recentCount = jdbcTemplate.queryForObject(
+    public int countRecentAttempts(String recipient, int windowMinutes) {
+        return jdbcTemplate.queryForObject(
                 "select count(*) "
                         + "from notification_attempts "
                         + "where recipient = ? "
-                        + "  and notification_type = ? "
                         + "  and status <> ? "
                         + "  and created_at >= dateadd('minute', ?, current_timestamp)",
                 Integer.class,
                 recipient,
-                channel.name(),
                 NotificationStatus.SKIPPED.name(),
-                -channel.getRateLimitWindowMinutes());
-
-        return recentCount == null ? 0 : recentCount;
+                -windowMinutes);
     }
 
     public long createNotificationAttempt(
@@ -103,15 +99,6 @@ public class NotificationRepository {
         if (updatedRows != 1) {
             throw new IllegalStateException("Notification attempt " + id + " is missing");
         }
-    }
-
-    public void markAsSkipped(long id, String message) {
-        jdbcTemplate.update(
-                "update notification_attempts set status = ?, status_message = ?, updated_at = ? where id = ?",
-                NotificationStatus.SKIPPED.name(),
-                shorten(message),
-                new Timestamp(System.currentTimeMillis()),
-                id);
     }
 
     public NotificationResponse getLatestState() {

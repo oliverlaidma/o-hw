@@ -1,15 +1,19 @@
 package com.example.homework.notification;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.awaitility.Awaitility.await;
 
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.sql.Connection;
+import java.sql.PreparedStatement;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.concurrent.TimeUnit;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceLock;
@@ -29,7 +33,7 @@ import tools.jackson.databind.json.JsonMapper;
 
 @SpringBootTest(
         webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
-        properties = "spring.datasource.url=jdbc:h2:mem:notification_http_test;MODE=PostgreSQL")
+        properties = "spring.datasource.url=jdbc:h2:mem:notification_http_test;MODE=PostgreSQL;LOCK_TIMEOUT=15000")
 @DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_EACH_TEST_METHOD)
 class NotificationHttpIntegrationTest {
 
@@ -78,6 +82,24 @@ class NotificationHttpIntegrationTest {
 
         List<NotificationResponse> records = history();
         assertThat(records).isEmpty();
+    }
+
+    @Test
+    void recipientLengthIsValidatedBeforeCreatingAnAttempt() throws Exception {
+        String maximumLengthRecipient = "x".repeat(255);
+        HttpResponse<String> rejected = send("SMS", maximumLengthRecipient + "x", PAYLOAD);
+        assertThat(rejected.statusCode()).isEqualTo(HttpStatus.BAD_REQUEST.value());
+        assertThat(jsonMapper.readTree(rejected.body()).path("detail").asString())
+                .isEqualTo("Recipient must be at most 255 characters.");
+        String tooLongAfterNormalization = "x".repeat(253) + "@\u0130";
+        HttpResponse<String> rejectedAfterNormalization = send("EMAIL", tooLongAfterNormalization, PAYLOAD);
+        assertThat(rejectedAfterNormalization.statusCode()).isEqualTo(HttpStatus.BAD_REQUEST.value());
+        assertThat(history()).isEmpty();
+
+        HttpResponse<String> accepted = send("SMS", " " + maximumLengthRecipient + " ", PAYLOAD);
+        assertThat(accepted.statusCode()).isEqualTo(HttpStatus.OK.value());
+        assertThat(history()).singleElement().satisfies(saved ->
+                assertThat(saved.getRecipient()).isEqualTo(maximumLengthRecipient));
     }
 
     @ParameterizedTest
@@ -151,29 +173,78 @@ class NotificationHttpIntegrationTest {
     }
 
     @Test
-    void fourthRecentAttemptIsRateLimitedOnlyForTheSameRecipientAndChannel() throws Exception {
-        for (int attempt = 0; attempt < 3; attempt++) {
-            HttpResponse<String> response = send("EMAIL", RECIPIENT, PAYLOAD);
-            assertThat(response.statusCode()).isEqualTo(HttpStatus.OK.value());
-        }
+    void blacklistNormalizesIncomingEmailDomainsAndPreservesLocalPartCase() throws Exception {
+        String blockedRecipient = "Listed@example.com";
+        jdbcTemplate.update(
+                "insert into blocked_recipients (recipient, channel) values (?, 'EMAIL')", blockedRecipient);
+
+        assertThat(send("EMAIL", blockedRecipient, PAYLOAD).statusCode()).isEqualTo(HttpStatus.FORBIDDEN.value());
+        assertThat(send("EMAIL", "Listed@Example.COM", PAYLOAD).statusCode()).isEqualTo(HttpStatus.FORBIDDEN.value());
+        assertThat(send("EMAIL", "listed@EXAMPLE.COM", PAYLOAD).statusCode()).isEqualTo(HttpStatus.OK.value());
+
+        assertThat(history()).singleElement().satisfies(saved ->
+                assertThat(saved.getRecipient()).isEqualTo(LISTED_RECIPIENT));
+    }
+
+    @Test
+    void quotaIsSharedAcrossChannelsAndEmailDomainCase() throws Exception {
+        assertThat(send("EMAIL", "buyer@EXAMPLE.COM", PAYLOAD).statusCode()).isEqualTo(HttpStatus.OK.value());
+        assertThat(send("SMS", RECIPIENT, PAYLOAD).statusCode()).isEqualTo(HttpStatus.OK.value());
+        assertThat(send("PUSH", "buyer@Example.com", PAYLOAD).statusCode()).isEqualTo(HttpStatus.OK.value());
 
         HttpResponse<String> rejectedResponse = send("EMAIL", RECIPIENT, PAYLOAD);
         assertThat(rejectedResponse.statusCode()).isEqualTo(HttpStatus.TOO_MANY_REQUESTS.value());
         JsonNode problem = jsonMapper.readTree(rejectedResponse.body());
         assertThat(problem.path("detail").asString()).isEqualTo("Recipient is rate-limited.");
-
-        List<NotificationResponse> records = history();
-        assertThat(records).hasSize(3).allSatisfy(saved -> {
+        assertThat(history()).hasSize(3).allSatisfy(saved -> {
             assertThat(saved.getRecipient()).isEqualTo(RECIPIENT);
             assertThat(saved.getStatus()).isEqualTo(NotificationStatus.SENT);
         });
 
-        HttpResponse<String> sms = send("SMS", RECIPIENT, PAYLOAD);
-        assertThat(sms.statusCode()).isEqualTo(HttpStatus.OK.value());
-        HttpResponse<String> push = send("PUSH", RECIPIENT, PAYLOAD);
-        assertThat(push.statusCode()).isEqualTo(HttpStatus.OK.value());
         HttpResponse<String> anotherRecipient = send("EMAIL", "another@example.com", PAYLOAD);
         assertThat(anotherRecipient.statusCode()).isEqualTo(HttpStatus.OK.value());
+    }
+
+    @Test
+    void concurrentRequestsAcrossChannelsCannotExceedTheSharedQuota() {
+        var requests = List.of("EMAIL", "SMS", "PUSH", "EMAIL", "SMS", "PUSH").stream()
+                .map(type -> CLIENT.sendAsync(sendRequest(type, RECIPIENT, PAYLOAD), HttpResponse.BodyHandlers.ofString()))
+                .toList();
+
+        List<Integer> statuses = requests.stream().map(result -> result.join().statusCode()).toList();
+
+        assertThat(statuses).containsExactlyInAnyOrder(200, 200, 200, 429, 429, 429);
+    }
+
+    @Test
+    void otherChannelsCanFinishWhileAnEmailAttemptIsStillInProgress() throws Exception {
+        var dataSource = jdbcTemplate.getDataSource();
+        try (Connection connection = dataSource.getConnection();
+                PreparedStatement lock = connection.prepareStatement(
+                        "select counter_name from failure_counter where counter_name = ? for update")) {
+            connection.setAutoCommit(false);
+            lock.setString(1, EMAIL_COUNTER_NAME);
+            try (var lockedCounter = lock.executeQuery()) {
+                assertThat(lockedCounter.next()).isTrue();
+                var email = CLIENT.sendAsync(sendRequest("EMAIL", RECIPIENT, PAYLOAD), HttpResponse.BodyHandlers.ofString());
+                try {
+                    await().atMost(Duration.ofSeconds(5)).untilAsserted(() ->
+                            assertThat(history()).singleElement().satisfies(saved ->
+                                    assertThat(saved.getStatus()).isEqualTo(NotificationStatus.PENDING)));
+
+                    var sms = CLIENT.sendAsync(sendRequest("SMS", RECIPIENT, PAYLOAD), HttpResponse.BodyHandlers.ofString());
+                    var push = CLIENT.sendAsync(sendRequest("PUSH", RECIPIENT, PAYLOAD), HttpResponse.BodyHandlers.ofString());
+                    assertThat(sms.get(3, TimeUnit.SECONDS).statusCode()).isEqualTo(HttpStatus.OK.value());
+                    assertThat(push.get(3, TimeUnit.SECONDS).statusCode()).isEqualTo(HttpStatus.OK.value());
+                    assertThat(email.isDone()).isFalse();
+                    assertThat(send("PUSH", RECIPIENT, PAYLOAD).statusCode())
+                            .isEqualTo(HttpStatus.TOO_MANY_REQUESTS.value());
+                } finally {
+                    connection.rollback();
+                }
+                assertThat(email.get(5, TimeUnit.SECONDS).statusCode()).isEqualTo(HttpStatus.OK.value());
+            }
+        }
     }
 
     @Test
@@ -323,7 +394,7 @@ class NotificationHttpIntegrationTest {
     }
 
     @Test
-    void openEmailCircuitSkipsEmailButAllowsSmsAndPush() throws Exception {
+    void openEmailCircuitRejectsWithoutRecordingAnAttemptAndAllowsOtherChannels() throws Exception {
         for (int failure = 0; failure < 3; failure++) {
             HttpResponse<String> failedResponse = send("EMAIL", "error-user@example.com", PAYLOAD);
             assertThat(failedResponse.statusCode()).isEqualTo(HttpStatus.GATEWAY_TIMEOUT.value());
@@ -333,7 +404,7 @@ class NotificationHttpIntegrationTest {
         assertThat(invalidResponse.statusCode()).isEqualTo(HttpStatus.UNPROCESSABLE_CONTENT.value());
 
         for (int skipped = 0; skipped < 4; skipped++) {
-            HttpResponse<String> rejectedResponse = send("EMAIL", RECIPIENT, PAYLOAD);
+            HttpResponse<String> rejectedResponse = send("EMAIL", RECIPIENT, "payload from a rejected request");
             assertThat(rejectedResponse.statusCode()).isEqualTo(HttpStatus.SERVICE_UNAVAILABLE.value());
             JsonNode problem = jsonMapper.readTree(rejectedResponse.body());
             assertThat(problem.path("detail").asString()).isEqualTo("Circuit breaker is open.");
@@ -351,20 +422,12 @@ class NotificationHttpIntegrationTest {
         assertThat(records).extracting(NotificationResponse::getStatus)
                 .containsExactly(
                         NotificationStatus.SENT, NotificationStatus.SENT,
-                        NotificationStatus.SKIPPED, NotificationStatus.SKIPPED,
-                        NotificationStatus.SKIPPED, NotificationStatus.SKIPPED,
                         NotificationStatus.FAILED, NotificationStatus.FAILED, NotificationStatus.FAILED);
         assertThat(records).extracting(NotificationResponse::getType)
-                .containsExactly("PUSH", "SMS", "EMAIL", "EMAIL", "EMAIL", "EMAIL", "EMAIL", "EMAIL", "EMAIL");
+                .containsExactly("PUSH", "SMS", "EMAIL", "EMAIL", "EMAIL");
+        assertThat(records).extracting(NotificationResponse::getPayload).containsOnly(PAYLOAD);
 
-        List<NotificationResponse> skippedAttempts = records.subList(2, 6);
-        assertThat(skippedAttempts).allSatisfy(skipped -> {
-            assertThat(skipped.getRecipient()).isEqualTo(RECIPIENT);
-            assertThat(skipped.getFailureCount()).isEqualTo(3);
-            assertThat(skipped.getMessage()).isEqualTo("Circuit breaker OPEN via database state.");
-        });
-
-        List<NotificationResponse> failedAttempts = records.subList(6, records.size());
+        List<NotificationResponse> failedAttempts = records.subList(2, records.size());
         assertThat(failedAttempts).extracting(NotificationResponse::getMessage)
                 .containsOnly("SMTP Timeout");
 
@@ -487,16 +550,19 @@ class NotificationHttpIntegrationTest {
     }
 
     private HttpResponse<String> send(String type, String recipient, String payload) throws Exception {
+        return CLIENT.send(sendRequest(type, recipient, payload), HttpResponse.BodyHandlers.ofString());
+    }
+
+    private HttpRequest sendRequest(String type, String recipient, String payload) {
         String body = jsonMapper.createObjectNode()
                 .put("type", type)
                 .put("recipient", recipient)
                 .put("payload", payload)
                 .toString();
-        HttpRequest request = request("/send")
+        return request("/send")
                 .header("Content-Type", "application/json")
                 .POST(HttpRequest.BodyPublishers.ofString(body))
                 .build();
-        return CLIENT.send(request, HttpResponse.BodyHandlers.ofString());
     }
 
     private List<NotificationResponse> history() throws Exception {

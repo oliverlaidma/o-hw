@@ -9,8 +9,10 @@ import org.springframework.web.bind.annotation.RestControllerAdvice;
 @RestControllerAdvice(assignableTypes = NotificationController.class)
 public class NotificationExceptionHandler {
 
-    @ExceptionHandler({MissingRecipientException.class, MissingNotificationTypeException.class})
-    ProblemDetail handleMissingRequiredField(RuntimeException exception) {
+    @ExceptionHandler({
+            MissingRecipientException.class, MissingNotificationTypeException.class, RecipientTooLongException.class
+    })
+    ProblemDetail handleInvalidRequestField(RuntimeException exception) {
         return ProblemDetail.forStatusAndDetail(HttpStatus.BAD_REQUEST, exception.getMessage());
     }
 
